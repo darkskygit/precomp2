@@ -28,10 +28,10 @@ Both implementations share the same **PCF2** container framing (`SegmentKind` ta
 | bzip2 (single & multi-block) | `Bzip2` (8) | ✅ | ✅ | **Byte-exact bidirectional** (0-penalty parity with `libbz2-rs-sys`) |
 | UnityFS (LZ4HC `V1_10_0_L12`, `V1_9_1_L12`, `R131_L16`) | `UnityFs` (11) | ✅ | ✅ | **Byte-exact bidirectional** (SHA-256 identical LZ4HC blocks) |
 | Legacy v1 PCF2 (`Lit` containers) | `Lit` (0) | ✅ | ✅ | **Byte-exact bidirectional** (`fixtures/pdf-v1-{0,1,2}.pcf`) |
-| PNG (`IDAT` + lossless WebP pixel carrier) | `PngIdat` (4) | ✅ | ✅ | **Fast preview** (`decode_image_for_display`) bidirectional; full `decode_bytes` uses language-native `preflate` corrections |
-| DEFLATE / zlib / gzip / ZIP / SWF | `Dflt` (1), `Zlib` (2), `Gzip` (3) | ✅ | ✅ | Language-native inner corrections (`preflate-rs` vs Pion `preflate`) |
-| JPEG (incl. MJPG without DHT) | `Jpg` (5) | ✅ | ✅ | Language-native inner payloads (`lepton_jpeg` vs Pion `lepton`) |
-| PDF streams (Flate, DCT, ASCIIHex/85, predictors, legacy BMP) | `PdfFlate` (9), `PdfStream` (10) | ✅ | ✅ | Language-native inner payloads (lossless roundtrip within each language) |
+| PNG (`IDAT` + lossless WebP pixel carrier) | `PngIdat` (4) | ✅ | ✅ | **Byte-exact bidirectional** (`decode_bytes` + `decode_image_for_display`) |
+| DEFLATE / zlib / gzip / ZIP / SWF | `Dflt` (1), `Zlib` (2), `Gzip` (3) | ✅ | ✅ | **Byte-exact bidirectional** (`preflate-rs 0.7` wire format) |
+| JPEG (incl. MJPG without DHT) | `Jpg` (5) | ✅ | ✅ | **Byte-exact bidirectional** (Dropbox Lepton v1 `0xCF 0x84` wire format) |
+| PDF streams (Flate, DCT, ASCIIHex/85, predictors, legacy BMP) | `PdfFlate` (9, legacy read), `PdfStream` (10) | ✅ | ✅ | **Byte-exact bidirectional** (`decode_bytes` across all PDF stream variants) |
 
 ## Repository Layout
 
@@ -124,17 +124,17 @@ pionc build --target wasm32 --no-main -o /tmp/precomp2.wasm pion/packages/precom
 
 Measured on Linux x86_64 (`--release`, `taskset -c 0`, 2 warmup + 15 interleaved rounds / 11 rounds for >500 ms workloads, mandatory SHA-256 verification). See [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for the full report and cross-language interoperability matrix.
 
-> **Note:** The committed timings below were collected on a shared, loaded VM (1m load average `21.69` on `8` vCPU), so absolute latencies and Pion/Rust ratios are indicative and can vary noticeably under contention. Run `bash benchmarks/run.sh --render-results` on an idle host for authoritative measurements.
+> **Note:** The committed timings below were collected on a shared, loaded host (1m load average `62.37` on `16` vCPU), so absolute latencies and Pion/Rust ratios are indicative and can vary noticeably under contention. Run `bash benchmarks/run.sh --render-results` on an idle host for authoritative measurements.
 
 | Workload | Op | Rust Median (ms) | Pion Median (ms) | Ratio (Pion / Rust) |
 | --- | --- | ---: | ---: | ---: |
-| `lz4hc/v1_10_0_l12` (4 MiB) | compress | 711.36 | 1647.36 | 2.32x |
-| `unityfs/v6_4m` (4 MiB) | encode / decode | 625.25 / 546.01 | 1657.50 / 1503.36 | 2.65x / 2.75x |
-| `zlib/L6_2m` (2 MiB) | encode / decode | 102.57 / 39.83 | 241.22 / 76.53 | 2.35x / 1.92x |
-| `bzip2/L6_512k` (512 KiB) | encode / decode | 91.57 / 122.31 | 236.52 / 267.34 | 2.58x / 2.19x |
-| `png_webp/rgba_512x512` | encode / decode | 343.23 / 51.29 | 353.95 / 138.63 | 1.03x / 2.70x |
-| `jpeg/pdf_extracted` | encode / decode | 6.51 / 4.54 | 6.27 / 2.94 | 0.96x / 0.65x |
-| `pdf/image-streams.pdf` (2.97 MB, segs R=5/P=6) | encode / decode | 75.59 / 47.45 | 157.10 / 79.34 | 2.08x / 1.67x |
+| `lz4hc/v1_10_0_l12` (4 MiB) | compress | 456.29 | 1292.73 | 2.83x |
+| `unityfs/v6_4m` (4 MiB) | encode / decode | 436.51 / 424.38 | 1538.70 / 1184.74 | 3.52x / 2.79x |
+| `zlib/L6_2m` (2 MiB) | encode / decode | 85.81 / 19.73 | 275.39 / 60.24 | 3.21x / 3.05x |
+| `bzip2/L6_512k` (512 KiB) | encode / decode | 67.66 / 60.63 | 184.63 / 151.75 | 2.73x / 2.50x |
+| `png_webp/rgba_512x512` | encode / decode | 180.00 / 16.50 | 312.36 / 44.59 | 1.74x / 2.70x |
+| `jpeg/pdf_extracted` | encode / decode | 3.58 / 2.29 | 27.07 / 9.88 | 7.55x / 4.31x |
+| `pdf/image-streams.pdf` (2.97 MB, segs R=5/P=5) | encode / decode | 38.91 / 13.38 | 112.95 / 43.23 | 2.90x / 3.23x |
 
 Run interop checks and benchmarks locally:
 

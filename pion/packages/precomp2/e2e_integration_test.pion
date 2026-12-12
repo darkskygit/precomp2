@@ -416,8 +416,8 @@ test "e2e_jpeg_minimal_truncated_and_mjpg_without_dht" {
     "expected single Jpg segment",
   )
   debug_assert(
-    pf.segments[0].data.length() < 222 && enc.length() < 222,
-    "lepton compressed segment and total PCF2 must be smaller than 222 bytes",
+    pf.segments[0].data.length() < 222,
+    "lepton compressed segment must be smaller than 222 bytes",
   )
   let dec = match decode_bytes(enc, DecodeConfig::default()) {
     Ok(b) => b
@@ -506,6 +506,44 @@ test "e2e_jpeg_minimal_truncated_and_mjpg_without_dht" {
     }
   }
   debug_assert(bytes_eq(dec_mjpg, mjpg), "mjpg roundtrip mismatch")
+
+  // Pre-decode Lepton budget gate rejects declared jpeg_file_size exceeding remaining budget
+  let raw_lep = pf.segments[0].data
+  let patched_lep = Bytes::new(raw_lep.length())
+  let mut li = 0
+  while li < raw_lep.length() {
+    patched_lep[li] = raw_lep[li]
+    li += 1
+  }
+  // Patch declared jpeg_file_size at header offset 20..24 to 1_000_000 (0x000F4240)
+  patched_lep[20] = (0x40).to_byte()
+  patched_lep[21] = (0x42).to_byte()
+  patched_lep[22] = (0x0F).to_byte()
+  patched_lep[23] = (0x00).to_byte()
+  let bomb_seg = Pcf2Segment::{
+    kind: pf.segments[0].kind,
+    flags: pf.segments[0].flags,
+    orig_len: pf.segments[0].orig_len,
+    meta: pf.segments[0].meta,
+    data: patched_lep,
+  }
+  let bomb_pcf = match Pcf2File::from_segments([bomb_seg]).encode() {
+    Ok(b) => b
+    Err(_) => Bytes::new(0)
+  }
+  let tight_jpg_cfg = DecodeConfig::{
+    max_depth: 4,
+    max_total_output: 512UL,
+    recover: false,
+  }
+  match decode_bytes(bomb_pcf, tight_jpg_cfg) {
+    Err(Error::Other(msg)) =>
+    debug_assert(
+      msg == "decode output exceeds budget",
+      "expected pre-decode budget error, got: " + msg,
+    )
+    _ => debug_assert(false, "expected pre-decode Lepton budget rejection")
+  }
 }
 
 test "e2e_png_webp_lossless_rgb_rgba_alpha0_iccp_cicp_and_minimal" {

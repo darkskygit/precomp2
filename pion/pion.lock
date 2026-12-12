@@ -18,27 +18,27 @@ subdir = "packages/bzip2"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:preflate-v0.1.0"
-rev = "9ddfe85bb7c697c4aaf31e3314a7a41eca759095"
+ref = "rev:26eb28af4370a72f8cd065d2e42409527c8dd447"
+rev = "26eb28af4370a72f8cd065d2e42409527c8dd447"
 subdir = "packages/flate"
 
 [[package]]
 name = "lepton"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:preflate-v0.1.0"
-rev = "9ddfe85bb7c697c4aaf31e3314a7a41eca759095"
+ref = "rev:26eb28af4370a72f8cd065d2e42409527c8dd447"
+rev = "26eb28af4370a72f8cd065d2e42409527c8dd447"
 subdir = "packages/lepton"
 
 [[package]]
 name = "preflate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:preflate-v0.1.0"
-rev = "9ddfe85bb7c697c4aaf31e3314a7a41eca759095"
+ref = "rev:26eb28af4370a72f8cd065d2e42409527c8dd447"
+rev = "26eb28af4370a72f8cd065d2e42409527c8dd447"
 subdir = "packages/preflate"
 
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:webp-v0.2.0"
-rev = "b95ee059cc0e9507c2ddb44fa416398eea8445e6"
+ref = "rev:26eb28af4370a72f8cd065d2e42409527c8dd447"
+rev = "26eb28af4370a72f8cd065d2e42409527c8dd447"
 subdir = "packages/webp"
