@@ -196,6 +196,21 @@ fn decode_jpg_segment(
     return Err(Error::InvalidSegment("jpg meta_version"))
   }
   let mjpg_used = segment.meta[1] != (0).to_byte()
+  if segment.data.length() >= 28 &&
+  segment.data[0] == (0xCF).to_byte() &&
+  segment.data[1] == (0x84).to_byte() {
+    let declared_jpeg_size = segment.data[20].to_int().to_int64().to_uint64() |
+    (segment.data[21].to_int().to_int64().to_uint64() << 8) |
+    (segment.data[22].to_int().to_int64().to_uint64() << 16) |
+    (segment.data[23].to_int().to_int64().to_uint64() << 24)
+    let max_allowed = u64_saturating_add(
+      budget.remaining(config),
+      if mjpg_used { 420UL } else { 0UL },
+    )
+    if declared_jpeg_size > max_allowed {
+      return Err(Error::Other("decode output exceeds budget"))
+    }
+  }
   let mut jpeg = match lepton::decode(segment.data) {
     Ok(v) => v
     Err(msg) => return Err(Error::Other("lepton decode failed: \{msg}"))

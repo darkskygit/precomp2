@@ -93,6 +93,58 @@ def build_nested_pcf2(inner_pcf: bytes, orig_size: int) -> bytes:
     return bytes(out)
 
 
+def build_pdf_flate_pcf2(zlib_seg_meta: bytes, zlib_seg_data: bytes, orig_size: int) -> bytes:
+    """Wrap a Zlib segment's preflate payload into a legacy SegmentKind::PdfFlate (kind 9) PCF2 container."""
+    require(len(zlib_seg_meta) >= 8, f"zlib meta too short: {len(zlib_seg_meta)}")
+    pdf_meta = bytes([0, 1, 0, 0]) + zlib_seg_meta[2:8]
+    out = bytearray(b"PCF2")
+    out.extend(struct.pack("<HHHQ", 2, 0, 0, orig_size))
+    out.append(9)  # SegmentKind::PdfFlate (legacy read format)
+    out.append(0)  # flags
+    write_varint(orig_size, out)
+    write_varint(len(pdf_meta), out)
+    write_varint(len(zlib_seg_data), out)
+    out.extend(pdf_meta)
+    out.extend(zlib_seg_data)
+    return bytes(out)
+
+
+def make_pdf_with_predictor() -> bytes:
+    """Build a minimal valid PDF with a FlateDecode PNG-Up (Predictor 12) stream."""
+    cols = 16
+    rows = 12
+    raw = bytearray()
+    prev = bytes(cols)
+    for r in range(rows):
+        cur = bytes(((r * 17 + c * 9 + 5) & 0xFF) for c in range(cols))
+        raw.append(2)  # PNG Up filter
+        for c in range(cols):
+            raw.append((cur[c] - prev[c]) & 0xFF)
+        prev = cur
+    comp = zlib.compress(bytes(raw), 6)
+    header = b"%PDF-1.4\n1 0 obj\n"
+    dict_bytes = (
+        f"<< /Length {len(comp)} /Filter /FlateDecode "
+        f"/DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns {cols} >> >>\n"
+    ).encode("ascii")
+    return header + dict_bytes + b"stream\n" + comp + b"\nendstream\nendobj\n%%EOF\n"
+
+
+def make_mjpg_without_dht(minimal_jpg: bytes) -> bytes:
+    """Build a valid MJPG frame without DHT from minimal.jpg (triggers mjpg_used=1)."""
+    out = bytearray(minimal_jpg[:107])
+    out.extend(
+        bytes(
+            [
+                0xFF, 0xC0, 0x00, 0x11, 8, 0, 1, 0, 1, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
+                0xFF, 0xDA, 0x00, 0x0C, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0, 0x28, 0x03,
+                0xFF, 0xD9,
+            ]
+        )
+    )
+    return bytes(out)
+
+
 def parse_base64_line_case(meta: bytes) -> int:
     require(len(meta) >= 3, f"base64 meta too short: {len(meta)}")
     require(meta[0] == 0, f"unexpected base64 meta_version: {meta[0]}")
@@ -229,6 +281,8 @@ def check_cross_interop(
     expected_nested_child_kinds: list[int] | None = None,
     check_nested_zero_bzip2_penalty: bool = False,
     require_exact_pcf2: bool = True,
+    extra_encode_flags: list[str] | None = None,
+    expected_jpg_mjpg_used: int | None = None,
 ) -> dict:
     orig_sha = sha256_bytes(data)
     in_p = tmp / f"{name}.in"
@@ -238,8 +292,9 @@ def check_cross_interop(
     p2r_out = tmp / f"{name}.p2r.out"
     in_p.write_bytes(data)
 
-    run_cli(rust_bin, ["encode", str(in_p), str(r_pcf)])
-    run_cli(pion_bin, ["encode", str(in_p), str(p_pcf)])
+    enc_flags = extra_encode_flags or []
+    run_cli(rust_bin, ["encode", str(in_p), str(r_pcf), *enc_flags])
+    run_cli(pion_bin, ["encode", str(in_p), str(p_pcf), *enc_flags])
 
     r_bytes = r_pcf.read_bytes()
     p_bytes = p_pcf.read_bytes()
@@ -251,6 +306,11 @@ def check_cross_interop(
             got_kinds == expected_kinds,
             f"{name} ({lang}): expected segment kinds {expected_kinds}, got {got_kinds}",
         )
+        if expected_jpg_mjpg_used is not None:
+            require(
+                len(segs[0][1]) >= 2 and segs[0][1][1] == expected_jpg_mjpg_used,
+                f"{name} ({lang}): expected jpg mjpg_used={expected_jpg_mjpg_used}, got {segs[0][1][:2]!r}",
+            )
         if expected_b64_line_case is not None:
             lc = parse_base64_line_case(segs[0][1])
             require(
@@ -337,16 +397,34 @@ def main() -> int:
         bz2_multi_plain = bytes(((i * 29 + (i // 251) * 17 + 7) & 0xFF) for i in range(130000))
         bz2_multi_l1 = bz2.compress(bz2_multi_plain, 1)
 
+        deflate_plain = (
+            b"precomp2 cross-language preflate interop payload with structured repetition 0123456789!\n"
+            * 128
+        )
+        dflt_comp = zlib.compressobj(6, zlib.DEFLATED, -15)
+        dflt_l6 = dflt_comp.compress(deflate_plain) + dflt_comp.flush()
+        zlib_l1 = zlib.compress(deflate_plain, 1)
+        zlib_l6 = zlib.compress(deflate_plain, 6)
+        zlib_l9 = zlib.compress(deflate_plain, 9)
+        gzip_hdr = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
+        gzip_ftr = struct.pack("<II", zlib.crc32(deflate_plain) & 0xFFFFFFFF, len(deflate_plain) & 0xFFFFFFFF)
+        gzip_l6 = gzip_hdr + dflt_l6 + gzip_ftr
+
         interop_cases = [
-            ("lit", lit_data, [0], None, False, None, False),
-            ("base64_case0_uniform", b64_case0, [7], 0, False, None, False),
-            ("base64_case1_last_short", b64_case1, [7], 1, False, None, False),
-            ("base64_case2_irregular", b64_case2, [7], 2, False, None, False),
-            ("base64_nested_bzip2", b64_nested_bz2, [7], 1, False, [8], True),
-            ("bzip2_L1_single", bz2_l1, [8], None, True, None, False),
-            ("bzip2_L6_single", bz2_l6, [8], None, True, None, False),
-            ("bzip2_L9_single", bz2_l9, [8], None, True, None, False),
-            ("bzip2_L1_multiblock", bz2_multi_l1, [8], None, True, None, False),
+            ("lit", lit_data, [0], None, False, None, False, True),
+            ("dflt_L6", dflt_l6, [1], None, False, None, False, False),
+            ("zlib_L1", zlib_l1, [2], None, False, None, False, False),
+            ("zlib_L6", zlib_l6, [2], None, False, None, False, False),
+            ("zlib_L9", zlib_l9, [2], None, False, None, False, False),
+            ("gzip_L6", gzip_l6, [3], None, False, None, False, False),
+            ("base64_case0_uniform", b64_case0, [7], 0, False, None, False, True),
+            ("base64_case1_last_short", b64_case1, [7], 1, False, None, False, True),
+            ("base64_case2_irregular", b64_case2, [7], 2, False, None, False, True),
+            ("base64_nested_bzip2", b64_nested_bz2, [7], 1, False, [8], True, True),
+            ("bzip2_L1_single", bz2_l1, [8], None, True, None, False, True),
+            ("bzip2_L6_single", bz2_l6, [8], None, True, None, False, True),
+            ("bzip2_L9_single", bz2_l9, [8], None, True, None, False, True),
+            ("bzip2_L1_multiblock", bz2_multi_l1, [8], None, True, None, False, True),
         ]
 
         u_payloads = [make_structured_payload(100 + i, 16384) for i in range(3)]
@@ -356,9 +434,9 @@ def main() -> int:
             ("r131_l16", "2017.4.39f1", 6, 0x43, [0, 11, 11, 11, 11]),
         ]:
             ubundle = build_unityfs_bundle(args.rust_bin, tmp, variant, uver, aver, uflags, u_payloads)
-            interop_cases.append((f"unityfs_{variant}", ubundle, expected_u_kinds, None, False, None, False))
+            interop_cases.append((f"unityfs_{variant}", ubundle, expected_u_kinds, None, False, None, False, True))
 
-        for name, data, exp_kinds, exp_lc, check_pen, child_kinds, child_bz2_pen in interop_cases:
+        for name, data, exp_kinds, exp_lc, check_pen, child_kinds, child_bz2_pen, req_exact in interop_cases:
             r = check_cross_interop(
                 name,
                 data,
@@ -370,7 +448,7 @@ def main() -> int:
                 check_zero_bzip2_penalty=check_pen,
                 expected_nested_child_kinds=child_kinds,
                 check_nested_zero_bzip2_penalty=child_bz2_pen,
-                require_exact_pcf2=True,
+                require_exact_pcf2=req_exact,
             )
             results["cross_interop"].append(r)
             print(
@@ -412,6 +490,73 @@ def main() -> int:
         }
         results["cross_interop"].append(nested_entry)
         print(f"  [PASS] nested_bzip2_segment: orig={len(nested_orig)}B pcf={len(r_nested_pcf)}B kinds=[6] exact=True")
+
+        # Jpg mjpg_used=1 (MJPG without DHT) bidirectional interop
+        mjpg_data = make_mjpg_without_dht((args.fixtures_dir / "minimal.jpg").read_bytes())
+        r_mjpg = check_cross_interop(
+            "jpg_mjpg_no_dht",
+            mjpg_data,
+            args.rust_bin,
+            args.pion_bin,
+            tmp,
+            expected_kinds=[5],
+            require_exact_pcf2=False,
+            expected_jpg_mjpg_used=1,
+        )
+        results["cross_interop"].append(r_mjpg)
+        print(
+            f"  [PASS] jpg_mjpg_no_dht: orig={r_mjpg['orig_bytes']}B "
+            f"rust_pcf={r_mjpg['rust_pcf_bytes']}B pion_pcf={r_mjpg['pion_pcf_bytes']}B kinds=[5] mjpg_used=1"
+        )
+
+        # PdfStream with --pdf-predictor bidirectional interop
+        pdf_pred_data = make_pdf_with_predictor()
+        r_pdf_pred = check_cross_interop(
+            "pdf_stream_predictor",
+            pdf_pred_data,
+            args.rust_bin,
+            args.pion_bin,
+            tmp,
+            expected_kinds=[0, 10, 0],
+            require_exact_pcf2=False,
+            extra_encode_flags=["--pdf-predictor"],
+        )
+        results["cross_interop"].append(r_pdf_pred)
+        print(
+            f"  [PASS] pdf_stream_predictor: orig={r_pdf_pred['orig_bytes']}B "
+            f"rust_pcf={r_pdf_pred['rust_pcf_bytes']}B pion_pcf={r_pdf_pred['pion_pcf_bytes']}B kinds=[0, 10, 0]"
+        )
+
+        # Legacy SegmentKind::PdfFlate (kind 9, read-only compatibility) bidirectional decode verification
+        r_zlib_segs = parse_pcf2_segments((tmp / "zlib_L6.rust.pcf").read_bytes())
+        p_zlib_segs = parse_pcf2_segments((tmp / "zlib_L6.pion.pcf").read_bytes())
+        r_pdfflate_pcf = build_pdf_flate_pcf2(r_zlib_segs[0][1], r_zlib_segs[0][2], len(zlib_l6))
+        p_pdfflate_pcf = build_pdf_flate_pcf2(p_zlib_segs[0][1], p_zlib_segs[0][2], len(zlib_l6))
+        r_pf_path = tmp / "pdf_flate_legacy.rust.pcf"
+        p_pf_path = tmp / "pdf_flate_legacy.pion.pcf"
+        r2p_pf = tmp / "pdf_flate_legacy.r2p.out"
+        p2r_pf = tmp / "pdf_flate_legacy.p2r.out"
+        r_pf_path.write_bytes(r_pdfflate_pcf)
+        p_pf_path.write_bytes(p_pdfflate_pcf)
+        run_cli(args.pion_bin, ["decode", str(r_pf_path), str(r2p_pf)])
+        run_cli(args.rust_bin, ["decode", str(p_pf_path), str(p2r_pf)])
+        require(sha256_bytes(r2p_pf.read_bytes()) == sha256_bytes(zlib_l6), "pdf_flate_legacy R->P mismatch")
+        require(sha256_bytes(p2r_pf.read_bytes()) == sha256_bytes(zlib_l6), "pdf_flate_legacy P->R mismatch")
+        pdf_flate_entry = {
+            "name": "pdf_flate_legacy_read",
+            "orig_bytes": len(zlib_l6),
+            "rust_pcf_bytes": len(r_pdfflate_pcf),
+            "pion_pcf_bytes": len(p_pdfflate_pcf),
+            "segment_kinds": [9],
+            "pcf2_byte_exact": sha256_bytes(r_pdfflate_pcf) == sha256_bytes(p_pdfflate_pcf),
+            "rust_to_pion": "PASS",
+            "pion_to_rust": "PASS",
+        }
+        results["cross_interop"].append(pdf_flate_entry)
+        print(
+            f"  [PASS] pdf_flate_legacy_read: orig={len(zlib_l6)}B "
+            f"rust_pcf={len(r_pdfflate_pcf)}B pion_pcf={len(p_pdfflate_pcf)}B kinds=[9] (legacy read)"
+        )
 
         # 2. LZ4HC byte-exact cross-check
         print("=== 2. LZ4HC Byte-Exact Output Match (Rust vs Pion) ===")
@@ -483,6 +628,14 @@ def main() -> int:
             require(sha256_bytes(r_dec.read_bytes()) == orig_sha, f"{name} Rust roundtrip mismatch")
             require(sha256_bytes(p_dec.read_bytes()) == orig_sha, f"{name} Pion roundtrip mismatch")
 
+            # Bidirectional cross-language decode_bytes SHA-256 verification on PngIdat(webp)
+            r2p_dec = tmp / f"{name}.r2p.dec"
+            p2r_dec = tmp / f"{name}.p2r.dec"
+            run_cli(args.pion_bin, ["decode", str(r_pcf), str(r2p_dec)])
+            run_cli(args.rust_bin, ["decode", str(p_pcf), str(p2r_dec)])
+            require(sha256_bytes(r2p_dec.read_bytes()) == orig_sha, f"{name} Rust->Pion decode_bytes mismatch")
+            require(sha256_bytes(p2r_dec.read_bytes()) == orig_sha, f"{name} Pion->Rust decode_bytes mismatch")
+
             # Cross-language decode_image_for_display byte-exact consistency
             run_cli(args.rust_bin, ["display", str(r_pcf), str(r2r_disp)])
             run_cli(args.pion_bin, ["display", str(r_pcf), str(r2p_disp)])
@@ -522,6 +675,8 @@ def main() -> int:
                     "pion_pcf_bytes": p_pcf.stat().st_size,
                     "r2p_webp_bytes": len(r2p_bytes),
                     "p2r_webp_bytes": len(p2r_bytes),
+                    "rust_to_pion": "PASS",
+                    "pion_to_rust": "PASS",
                     "display_byte_exact": True,
                     "pixels_sha256_verified": True,
                 }
@@ -562,6 +717,14 @@ def main() -> int:
             run_cli(args.pion_bin, ["decode", str(p_pcf), str(p_dec)])
             require(sha256_bytes(p_dec.read_bytes()) == orig_sha, f"fixture {rel} Pion roundtrip mismatch")
 
+            # Bidirectional cross-language decode_bytes SHA-256 verification on every shared fixture
+            r2p_dec = tmp / f"fix_{tag}.r2p.dec"
+            p2r_dec = tmp / f"fix_{tag}.p2r.dec"
+            run_cli(args.pion_bin, ["decode", str(r_pcf), str(r2p_dec)])
+            run_cli(args.rust_bin, ["decode", str(p_pcf), str(p2r_dec)])
+            require(sha256_bytes(r2p_dec.read_bytes()) == orig_sha, f"fixture {rel} Rust->Pion decode_bytes mismatch")
+            require(sha256_bytes(p2r_dec.read_bytes()) == orig_sha, f"fixture {rel} Pion->Rust decode_bytes mismatch")
+
             r_segs = parse_pcf2_segments(r_pcf.read_bytes())
             p_segs = parse_pcf2_segments(p_pcf.read_bytes())
             r_count = sum(1 for s in r_segs if s[0] == required_kind)
@@ -577,6 +740,8 @@ def main() -> int:
                 "required_kind": required_kind,
                 "rust_transformed_segs": r_count,
                 "pion_transformed_segs": p_count,
+                "rust_to_pion": "PASS",
+                "pion_to_rust": "PASS",
             }
             results["fixtures_roundtrip"].append(entry)
             print(

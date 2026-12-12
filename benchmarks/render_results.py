@@ -58,8 +58,10 @@ def render(interop: dict, bench: dict) -> str:
     lines.append("### 1.1 Bidirectional PCF2 Wire Interop (`Rust -> Pion` and `Pion -> Rust`)")
     lines.append("")
     lines.append(
-        "Every case below verified exact `SHA-256(decode(encode(x))) == SHA-256(x)` in both directions, "
-        "exact expected `SegmentKind` tags, and byte-identical PCF2 wire output between Rust and Pion. "
+        "Every case below verified exact `SHA-256(decode(encode(x))) == SHA-256(x)` in both directions and exact expected `SegmentKind` tags. "
+        "`Wire Exact` indicates whether both encoders emit byte-identical PCF2 containers (`YES` for deterministic framing, LZ4HC, bzip2, base64, and nested containers; "
+        "`NO` where `preflate-rs` or `lepton_jpeg` correction/partition headers legitimately differ while decoding byte-identically). "
+        "`pdf_flate_legacy_read` (kind `9`) verifies cross-language decoding of legacy `PdfFlate` segments. "
         "All `bzip2` cases additionally verified **0 penalty bytes** in both encoders."
     )
     lines.append("")
@@ -87,21 +89,23 @@ def render(interop: dict, bench: dict) -> str:
     lines.append("### 1.3 PNG + WebP Lossless (`enable_png_webp=true`)")
     lines.append("")
     lines.append(
-        "Both encoders emit `[Lit, PngIdat(webp), Lit]` (`[0, 4, 0]`) and pass same-language byte-exact `decode_bytes` roundtrip "
-        "(including RGB preservation under `alpha == 0`). Full `PngIdat` `decode_bytes` embeds language-native `preflate` corrections, "
-        "while `decode_image_for_display` interoperates bidirectionally (`Rust->Rust == Rust->Pion` and `Pion->Pion == Pion->Rust` byte-for-byte, "
+        "Both encoders emit `[Lit, PngIdat(webp), Lit]` (`[0, 4, 0]`) and pass bidirectional `Rust -> Pion` and `Pion -> Rust` byte-exact `decode_bytes` roundtrip "
+        "(including RGB preservation under `alpha == 0`) via shared `preflate-rs 0.7.6` corrections, "
+        "and `decode_image_for_display` also interoperates bidirectionally (`Rust->Rust == Rust->Pion` and `Pion->Pion == Pion->Rust` byte-for-byte, "
         "with decoded RGBA/RGB pixel SHA-256 verified against source pixels)."
     )
     lines.append("")
     lines.append(
-        "| Case | Original PNG (B) | Rust PCF2 (B) | Pion PCF2 (B) | R->P Display WebP (B) | P->R Display WebP (B) | Pixels SHA-256 |"
+        "| Case | Original PNG (B) | Rust PCF2 (B) | Pion PCF2 (B) | Rust -> Pion | Pion -> Rust | R->P Display WebP (B) | P->R Display WebP (B) | Pixels SHA-256 |"
     )
-    lines.append("| --- | ---: | ---: | ---: | ---: | ---: | :---: |")
+    lines.append("| --- | ---: | ---: | ---: | :---: | :---: | ---: | ---: | :---: |")
     for row in interop["png_webp_display_interop"]:
         pix_ok = "PASS" if row["pixels_sha256_verified"] else "FAIL"
+        r2p = row["rust_to_pion"]
+        p2r = row["pion_to_rust"]
         lines.append(
             f"| `{row['name']}` | {fmt_int(row['orig_bytes'])} | {fmt_int(row['rust_pcf_bytes'])} | "
-            f"{fmt_int(row['pion_pcf_bytes'])} | {fmt_int(row['r2p_webp_bytes'])} | "
+            f"{fmt_int(row['pion_pcf_bytes'])} | {r2p} | {p2r} | {fmt_int(row['r2p_webp_bytes'])} | "
             f"{fmt_int(row['p2r_webp_bytes'])} | {pix_ok} |"
         )
     lines.append("")
@@ -114,13 +118,15 @@ def render(interop: dict, bench: dict) -> str:
     )
     lines.append("")
     lines.append(
-        "| Fixture | Original (B) | Rust PCF2 (B) | Pion PCF2 (B) | Transformed Segs (R / P) | Rust | Pion |"
+        "| Fixture | Original (B) | Rust PCF2 (B) | Pion PCF2 (B) | Transformed Segs (R / P) | Rust -> Pion | Pion -> Rust |"
     )
     lines.append("| --- | ---: | ---: | ---: | :---: | :---: | :---: |")
     for row in interop["fixtures_roundtrip"]:
+        r2p = row["rust_to_pion"]
+        p2r = row["pion_to_rust"]
         lines.append(
             f"| `{row['fixture']}` | {fmt_int(row['orig_bytes'])} | {fmt_int(row['rust_pcf_bytes'])} | "
-            f"{fmt_int(row['pion_pcf_bytes'])} | {row['rust_transformed_segs']} / {row['pion_transformed_segs']} | PASS | PASS |"
+            f"{fmt_int(row['pion_pcf_bytes'])} | {row['rust_transformed_segs']} / {row['pion_transformed_segs']} | {r2p} | {p2r} |"
         )
     lines.append("")
     v1_list = ", ".join(f"`{r['fixture']}`" for r in interop["legacy_v1_pcf"])
