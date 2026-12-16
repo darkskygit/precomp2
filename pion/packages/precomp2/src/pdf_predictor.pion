@@ -33,27 +33,27 @@ fn PdfPredictor::row_bytes(self : PdfPredictor) -> Result[Int, Error] {
 }
 
 fn PdfPredictor::from_params(params : PdfValue) -> Result[PdfPredictor, Error] {
-  let get_or = fn(name : Bytes, def : UInt64) -> UInt64 {
+  let get_or = fn(name : ImmBytes, def : UInt64) -> UInt64 {
     match params.get(name) {
       Some(PdfValue::Int(n)) => n
       _ => def
     }
   }
-  let kind_u = get_or("Predictor".to_bytes(), 1UL)
+  let kind_u = get_or(ImmBytes::from_string("Predictor"), 1UL)
   if kind_u > 255UL {
     return Err(Error::InvalidSegment("predictor"))
   }
   let kind = kind_u.to_int().to_byte()
-  let colors = match u64_to_int_checked(get_or("Colors".to_bytes(), 1UL)) {
+  let colors = match u64_to_int_checked(get_or(ImmBytes::from_string("Colors"), 1UL)) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   let bits = match
-  u64_to_int_checked(get_or("BitsPerComponent".to_bytes(), 8UL)) {
+  u64_to_int_checked(get_or(ImmBytes::from_string("BitsPerComponent"), 8UL)) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let columns = match u64_to_int_checked(get_or("Columns".to_bytes(), 1UL)) {
+  let columns = match u64_to_int_checked(get_or(ImmBytes::from_string("Columns"), 1UL)) {
     Ok(v) => v
     Err(e) => return Err(e)
   }

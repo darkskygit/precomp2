@@ -7,7 +7,7 @@ struct PenaltyEntry {
   value : Byte
 }
 
-let bzh_magic : Bytes = "BZh".to_bytes()
+let bzh_magic : ImmBytes = ImmBytes::from_string("BZh")
 
 fn compute_penalty(original : Bytes, recompressed : Bytes) -> Array[PenaltyEntry] {
   let out : Array[PenaltyEntry] = []

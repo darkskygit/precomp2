@@ -149,7 +149,7 @@ fn encode_pdf_with_stats(
 
 fn pdf_filters(dict : PdfValue) -> Result[Array[(Bytes, PdfValue)], Error] {
   let names : Array[Bytes] = []
-  match dict.get("Filter".to_bytes()) {
+  match dict.get(ImmBytes::from_string("Filter")) {
     None | Some(PdfValue::Null) => ()
     Some(PdfValue::Name(n)) => names.push(n)
     Some(PdfValue::Array(items)) => {

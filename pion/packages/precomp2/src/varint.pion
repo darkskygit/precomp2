@@ -143,6 +143,16 @@ fn append_bytes(dst : Array[Byte], src : Bytes) -> Unit {
   append_bytes_slice(dst, src, 0, src.length())
 }
 
+///| Append all bytes of the immutable `src` into `dst`.
+fn append_imm_bytes(dst : Array[Byte], src : ImmBytes) -> Unit {
+  let n = src.length()
+  let mut i = 0
+  while i < n {
+    dst.push(src[i])
+    i += 1
+  }
+}
+
 ///| Build a `Bytes` from an `Array[Byte]`.
 fn bytes_from_array(arr : Array[Byte]) -> Bytes {
   let n = arr.length()
@@ -201,7 +211,7 @@ fn bytes_concat(a : Bytes, b : Bytes) -> Bytes {
 }
 
 ///| Check whether `data[offset..]` starts with `prefix`.
-fn bytes_starts_with_at(data : Bytes, offset : Int, prefix : Bytes) -> Bool {
+fn bytes_starts_with_at(data : Bytes, offset : Int, prefix : ImmBytes) -> Bool {
   let plen = prefix.length()
   if offset < 0 || offset + plen > data.length() {
     return false
@@ -217,7 +227,7 @@ fn bytes_starts_with_at(data : Bytes, offset : Int, prefix : Bytes) -> Bool {
 }
 
 ///| Check whether `data` starts with `prefix`.
-fn bytes_starts_with(data : Bytes, prefix : Bytes) -> Bool {
+fn bytes_starts_with(data : Bytes, prefix : ImmBytes) -> Bool {
   bytes_starts_with_at(data, 0, prefix)
 }
 
@@ -251,9 +261,14 @@ pub fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
   bytes_eq_range(a, 0, b, 0, la)
 }
 
+///| Compare `a` with the immutable `b` for exact byte equality.
+fn bytes_eq_imm(a : Bytes, b : ImmBytes) -> Bool {
+  a.length() == b.length() && bytes_starts_with_at(a, 0, b)
+}
+
 ///| Find the first occurrence of `needle` in `haystack[from..]`.
 ///| Returns the absolute index in `haystack`, or `None`.
-fn bytes_find_from(haystack : Bytes, needle : Bytes, from : Int) -> Option[Int] {
+fn bytes_find_from(haystack : Bytes, needle : ImmBytes, from : Int) -> Option[Int] {
   let hlen = haystack.length()
   let nlen = needle.length()
   if nlen == 0 {
@@ -305,7 +320,7 @@ fn ascii_bytes(s : String) -> Bytes {
   s.to_bytes()
 }
 
-let ascii_chars : FixedArray[Char] = [
+let ascii_chars : ImmArray[Char] = [
   ' ', '!', '"', '#', '$', '%', '&', '\'', '(', ')', '*', '+', ',', '-', '.',
   '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=',
   '>', '?', '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L',
@@ -315,7 +330,7 @@ let ascii_chars : FixedArray[Char] = [
   'z', '{', '|', '}', '~',
 ]
 
-let hex_upper_chars : FixedArray[Char] = [
+let hex_upper_chars : ImmArray[Char] = [
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
 ]
 

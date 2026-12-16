@@ -11,13 +11,13 @@ enum PdfValue {
   Other
 }
 
-fn PdfValue::get(self : PdfValue, key : Bytes) -> Option[PdfValue] {
+fn PdfValue::get(self : PdfValue, key : ImmBytes) -> Option[PdfValue] {
   match self {
     PdfValue::Dict(items) => {
       let mut i = 0
       while i < items.length() {
         let (k, v) = items[i]
-        if bytes_eq(k, key) {
+        if bytes_eq_imm(k, key) {
           return Some(v)
         }
         i += 1
@@ -107,7 +107,7 @@ fn PdfParser::skip(self : PdfParser) -> Unit {
   }
 }
 
-fn PdfParser::word(self : PdfParser, w : Bytes) -> Bool {
+fn PdfParser::word(self : PdfParser, w : ImmBytes) -> Bool {
   self.skip()
   let wlen = w.length()
   let end = self.pos + wlen
@@ -149,25 +149,25 @@ fn PdfParser::number(self : PdfParser) -> Option[UInt64] {
   Some(acc)
 }
 
-let kw_r : Bytes = "R".to_bytes()
+let kw_r : ImmBytes = ImmBytes::from_string("R")
 
-let kw_true : Bytes = "true".to_bytes()
+let kw_true : ImmBytes = ImmBytes::from_string("true")
 
-let kw_false : Bytes = "false".to_bytes()
+let kw_false : ImmBytes = ImmBytes::from_string("false")
 
-let kw_null : Bytes = "null".to_bytes()
+let kw_null : ImmBytes = ImmBytes::from_string("null")
 
-let kw_obj : Bytes = "obj".to_bytes()
+let kw_obj : ImmBytes = ImmBytes::from_string("obj")
 
-let kw_stream : Bytes = "stream".to_bytes()
+let kw_stream : ImmBytes = ImmBytes::from_string("stream")
 
-let kw_endstream : Bytes = "endstream".to_bytes()
+let kw_endstream : ImmBytes = ImmBytes::from_string("endstream")
 
-let kw_endobj : Bytes = "endobj".to_bytes()
+let kw_endobj : ImmBytes = ImmBytes::from_string("endobj")
 
-let kw_length : Bytes = "Length".to_bytes()
+let kw_length : ImmBytes = ImmBytes::from_string("Length")
 
-let kw_decode_parms : Bytes = "DecodeParms".to_bytes()
+let kw_decode_parms : ImmBytes = ImmBytes::from_string("DecodeParms")
 
 fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
   if depth > 32 {

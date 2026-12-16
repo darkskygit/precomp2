@@ -1,13 +1,13 @@
 ///| ZIP and SWF container codecs wrapping DEFLATE and zlib streams.
 
-let zip_local_magic : Bytes = bytes_from_array([
+let zip_local_magic : ImmBytes = bytes_from_array([
   (0x50).to_byte(),
   (0x4B).to_byte(),
   (0x03).to_byte(),
   (0x04).to_byte(),
-])
+]).take_imm()
 
-let swf_cws_magic : Bytes = "CWS".to_bytes()
+let swf_cws_magic : ImmBytes = ImmBytes::from_string("CWS")
 
 fn encode_zip(
   input : Bytes,

@@ -4,9 +4,10 @@ name    = "precomp2"
 version = "0.3.2"
 
 [dependencies]
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-bzip2  = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "bzip2-v0.1.0", subdir = "packages/bzip2" }
-# lepton and preflate depend on ../flate; share one pion-packages tag so flate resolves to a single path.
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
+bzip2  = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "bzip2-v0.1.2", subdir = "packages/bzip2" }
+# lepton and preflate depend on ../flate; share one pion-packages rev so flate resolves to a single path.
+# Their tags predate the Rust-parity wire formats, so pin the commit that carries them.
 flate    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "26eb28af4370a72f8cd065d2e42409527c8dd447", subdir = "packages/flate" }
 lepton   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "26eb28af4370a72f8cd065d2e42409527c8dd447", subdir = "packages/lepton" }
 preflate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "26eb28af4370a72f8cd065d2e42409527c8dd447", subdir = "packages/preflate" }

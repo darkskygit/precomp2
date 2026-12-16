@@ -4,15 +4,15 @@ version = 1
 [[package]]
 name = "base64"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:base64-v0.1.0"
-rev = "bc974308dea0484bf571a03dbd68bb158577e8e0"
+ref = "tag:base64-v0.1.2"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/base64"
 
 [[package]]
 name = "bzip2"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:bzip2-v0.1.0"
-rev = "21cc608aa359597e80dcef4c74d6e53d8ee9bb8d"
+ref = "tag:bzip2-v0.1.2"
+rev = "a64ae05849971a8d50380507c70566bb958b081a"
 subdir = "packages/bzip2"
 
 [[package]]

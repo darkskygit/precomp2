@@ -42,11 +42,11 @@ pub fn DecodeConfig::default() -> DecodeConfig {
   DecodeConfig::{ max_depth: 4, max_total_output: 4294967296UL, recover: false }
 }
 
-let pdf_magic : Bytes = "%PDF".to_bytes()
+let pdf_magic : ImmBytes = ImmBytes::from_string("%PDF")
 
-let gif87a_magic : Bytes = "GIF87a".to_bytes()
+let gif87a_magic : ImmBytes = ImmBytes::from_string("GIF87a")
 
-let gif89a_magic : Bytes = "GIF89a".to_bytes()
+let gif89a_magic : ImmBytes = ImmBytes::from_string("GIF89a")
 
 ///| Encode `input` into a reversible PCF2 container.
 pub fn encode_bytes(

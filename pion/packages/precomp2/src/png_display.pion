@@ -3,7 +3,7 @@
 import "flate"
 import "webp"
 
-let png_signature : Bytes = bytes_from_array([
+let png_signature : ImmBytes = bytes_from_array([
   (0x89).to_byte(),
   (0x50).to_byte(),
   (0x4E).to_byte(),
@@ -12,25 +12,25 @@ let png_signature : Bytes = bytes_from_array([
   (0x0A).to_byte(),
   (0x1A).to_byte(),
   (0x0A).to_byte(),
-])
+]).take_imm()
 
-let chunk_ihdr : Bytes = "IHDR".to_bytes()
+let chunk_ihdr : ImmBytes = ImmBytes::from_string("IHDR")
 
-let chunk_idat : Bytes = "IDAT".to_bytes()
+let chunk_idat : ImmBytes = ImmBytes::from_string("IDAT")
 
-let chunk_iend : Bytes = "IEND".to_bytes()
+let chunk_iend : ImmBytes = ImmBytes::from_string("IEND")
 
-let chunk_cicp : Bytes = "cICP".to_bytes()
+let chunk_cicp : ImmBytes = ImmBytes::from_string("cICP")
 
-let chunk_iccp : Bytes = "iCCP".to_bytes()
+let chunk_iccp : ImmBytes = ImmBytes::from_string("iCCP")
 
-let riff_magic : Bytes = "RIFF".to_bytes()
+let riff_magic : ImmBytes = ImmBytes::from_string("RIFF")
 
-let webp_magic : Bytes = "WEBP".to_bytes()
+let webp_magic : ImmBytes = ImmBytes::from_string("WEBP")
 
-let rgb_space : Bytes = "RGB ".to_bytes()
+let rgb_space : ImmBytes = ImmBytes::from_string("RGB ")
 
-let acsp_sig : Bytes = "acsp".to_bytes()
+let acsp_sig : ImmBytes = ImmBytes::from_string("acsp")
 
 struct PngDisplayMetadata {
   ihdr : PngIhdr
@@ -352,12 +352,12 @@ fn extract_png_display(
     Ok(_) => ()
   }
   let out : Array[Byte] = []
-  append_bytes(out, riff_magic)
+  append_imm_bytes(out, riff_magic)
   out.push((0).to_byte())
   out.push((0).to_byte())
   out.push((0).to_byte())
   out.push((0).to_byte())
-  append_bytes(out, webp_magic)
+  append_imm_bytes(out, webp_magic)
   let vp8x_flag = 0x20 | (if features.has_alpha { 0x10 } else { 0 })
   let wm1 = meta.width - 1U
   let hm1 = meta.height - 1U
