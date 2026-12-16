@@ -433,12 +433,13 @@ fn decode_png_segment(
     return Err(Error::InvalidSegment("png idat length mismatch"))
   }
   let out : Array[Byte] = []
+  let idat_type_crc = flate::crc32(chunk_idat.to_bytes())
   let mut cursor = 0
   let mut idx = 0
   while idx < meta.idat_lengths.length() {
     let clen = meta.idat_lengths[idx]
     write_u32_be(clen.to_uint(), out)
-    append_bytes(out, chunk_idat)
+    append_imm_bytes(out, chunk_idat)
     append_bytes_slice(out, full_idat, cursor, cursor + clen)
     let crc = if meta.crc_present == (1).to_byte() {
       if idx < meta.idat_crcs.length() {
@@ -447,8 +448,7 @@ fn decode_png_segment(
         0U
       }
     } else {
-      let c0 = flate::crc32(chunk_idat)
-      flate::crc32_update_slice(c0, full_idat, cursor, cursor + clen)
+      flate::crc32_update_slice(idat_type_crc, full_idat, cursor, cursor + clen)
     }
     cursor += clen
     write_u32_be(crc, out)

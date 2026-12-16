@@ -1,6 +1,6 @@
 ///| UnityFS container codec using byte-exact LZ4HC compressors.
 
-let unityfs_magic : Bytes = bytes_from_array([
+let unityfs_magic : ImmBytes = bytes_from_array([
   (0x55).to_byte(),
   (0x6e).to_byte(),
   (0x69).to_byte(),
@@ -9,7 +9,7 @@ let unityfs_magic : Bytes = bytes_from_array([
   (0x46).to_byte(),
   (0x53).to_byte(),
   (0x00).to_byte(),
-])
+]).take_imm()
 
 let unityfs_compression_mask : UInt = 0x3FU
 
@@ -246,24 +246,18 @@ struct UnityFsCandidates {
   mut misses : Int
 }
 
-fn str_starts_with(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  bytes_starts_with(sb, pb)
-}
-
 fn UnityFsCandidates::for_engine(engine_version : String) -> UnityFsCandidates {
   let order : FixedArray[Compressor] = [
     Compressor::V1_10_0_L12,
     Compressor::V1_9_1_L12,
     Compressor::R131_L16,
   ]
-  let preferred = if str_starts_with(engine_version, "2017.") {
+  let preferred = if engine_version.starts_with("2017.") {
     Some(Compressor::R131_L16)
-  } else if str_starts_with(engine_version, "2021.") {
+  } else if engine_version.starts_with("2021.") {
     Some(Compressor::V1_9_1_L12)
-  } else if str_starts_with(engine_version, "2022.") ||
-  str_starts_with(engine_version, "6000.") {
+  } else if engine_version.starts_with("2022.") ||
+  engine_version.starts_with("6000.") {
     Some(Compressor::V1_10_0_L12)
   } else {
     None

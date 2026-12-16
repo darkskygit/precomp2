@@ -1,0 +1,164 @@
+///| Cross-thread tests: every public entry point runs inside `spawn` workers.
+
+import "bzip2"
+import "flate"
+
+///| Build a PDF with a /DCTDecode JPEG stream and a hex+flate predictor stream.
+fn spawn_make_pdf() -> Bytes {
+  let jpg = make_test_bytes(e2e_minimal_jpg)
+  let buf : Array[Byte] = []
+  e2e_append(
+    buf,
+    "%PDF-1.7\n1 0 obj << /Length 222 /Filter /DCTDecode >>\nstream\n".to_bytes(),
+  )
+  e2e_append(buf, jpg)
+  e2e_append(buf, "\nendstream\nendobj\n".to_bytes())
+  let rows : Array[Byte] = []
+  let mut ry = 0
+  while ry < 8 {
+    rows.push((2).to_byte())
+    let mut rx = 0
+    while rx < 12 {
+      rows.push(((ry * 7 + rx * 3) & 0xFF).to_byte())
+      rx += 1
+    }
+    ry += 1
+  }
+  let z = flate::zlib_compress_default(arr_to_bytes(rows))
+  let hex = "0123456789abcdef".to_bytes()
+  let body : Array[Byte] = []
+  let mut i = 0
+  while i < z.length() {
+    let b = z[i].to_int()
+    body.push(hex[(b >> 4) & 0xF])
+    body.push(hex[b & 0xF])
+    i += 1
+  }
+  body.push((0x3E).to_byte())
+  e2e_append(
+    buf,
+    (
+      "2 0 obj << /Length " +
+      body.length().to_string() +
+      " /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 12 /Colors 3 /BitsPerComponent 8 /Columns 4 >>] >>\nstream\n"
+    ).to_bytes(),
+  )
+  e2e_append(buf, arr_to_bytes(body))
+  e2e_append(buf, "\nendstream\nendobj\n%%EOF\n".to_bytes())
+  arr_to_bytes(buf)
+}
+
+///| Build MIME Base64 text wrapping `inner` in 64-column CRLF lines.
+fn spawn_make_mime(inner : Bytes) -> Bytes {
+  let b64 = base64::encode(inner).to_bytes()
+  let out : Array[Byte] = []
+  e2e_append(out, "Content-Transfer-Encoding: base64\r\n\r\n".to_bytes())
+  let mut pos = 0
+  while pos < b64.length() {
+    let end = if pos + 64 < b64.length() { pos + 64 } else { b64.length() }
+    append_bytes_slice(out, b64, pos, end)
+    out.push((0x0D).to_byte())
+    out.push((0x0A).to_byte())
+    pos = end
+  }
+  arr_to_bytes(out)
+}
+
+///| Build one input per codec family (deflate, zlib, gzip, zip, swf, bzip2, base64, jpeg, png, pdf, unityfs).
+fn spawn_corpus(seed : Int) -> Array[(String, Bytes)] {
+  let plain_buf : Array[Byte] = []
+  e2e_append(plain_buf, "worker \{seed} ".to_bytes())
+  let mut r = 0
+  while r < 40 {
+    e2e_append(plain_buf, "The quick brown fox jumps over the lazy dog. ".to_bytes())
+    r += 1
+  }
+  let plain = arr_to_bytes(plain_buf)
+  let zlib = flate::zlib_compress_default(plain)
+  let bz2 = match bzip2::compress(plain, 6) {
+    Ok(b) => b
+    Err(msg) => panic("spawn corpus: bzip2 compress failed: \{msg}")
+  }
+  let rgba = Bytes::new(8 * 8 * 4)
+  let mut p = 0
+  while p < rgba.length() {
+    rgba[p] = ((p * 37 + seed * 11) & 0xFF).to_byte()
+    p += 1
+  }
+  let unity = build_unityfs_bundle(
+    6U,
+    "2022.3.62f3",
+    0x43U,
+    Compressor::V1_10_0_L12,
+    [3, 2],
+    [structured_payload(0x101UL, 4096), structured_payload(0x202UL, 1024)],
+    [false, false],
+  )
+  [
+    ("raw_deflate", bytes_slice(zlib, 2, zlib.length() - 4)),
+    ("zlib", zlib),
+    ("gzip", e2e_make_gzip(plain)),
+    ("zip", e2e_make_zip("w.txt", plain)),
+    ("swf", e2e_make_swf(plain)),
+    ("bzip2", bz2),
+    ("base64", spawn_make_mime(zlib)),
+    ("jpeg", make_test_bytes(e2e_minimal_jpg)),
+    ("png", e2e_build_png(8, 8, 6, rgba, [])),
+    ("pdf", spawn_make_pdf()),
+    ("unityfs", unity),
+  ]
+}
+
+///| Round-trip the corpus through every public entry point; return the number of failed checks.
+fn spawn_roundtrip_all(seed : Int) -> Int {
+  let cfg = EncodeConfig::{ ..EncodeConfig::default(), enable_png_webp: true }
+  let dcfg = DecodeConfig::default()
+  let corpus = spawn_corpus(seed)
+  let mut failures = 0
+  let mut i = 0
+  while i < corpus.length() {
+    let (label, input) = corpus[i]
+    let enc = match encode_bytes(input, cfg) {
+      Ok(b) => b
+      Err(_) => Bytes::new(0)
+    }
+    let enc_stats = match encode_bytes_with_stats(input, cfg) {
+      Ok((b, _)) => b
+      Err(_) => Bytes::new(0)
+    }
+    if enc.length() == 0 || !bytes_eq(enc, enc_stats) {
+      failures += 1
+    }
+    match decode_bytes(enc, dcfg) {
+      Ok(dec) => if !bytes_eq(dec, input) { failures += 1 }
+      Err(_) => failures += 1
+    }
+    match decode_image_for_display(enc, dcfg) {
+      Ok(Some(disp)) => if label == "png" && !bytes_starts_with(disp, ImmBytes::from_string("RIFF")) { failures += 1 }
+      Ok(None) => if label == "png" { failures += 1 }
+      Err(_) => failures += 1
+    }
+    i += 1
+  }
+  failures
+}
+
+test "spawn_workers_run_encode_decode_and_display_for_every_codec_family" (
+  w : World
+) {
+  let failures = AtomicInt::new(0)
+  let done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let mut k = 0
+    while k < 4 {
+      let seed = k
+      spawn(s, fn() -> Unit {
+        let _ = failures.fetch_add(spawn_roundtrip_all(seed))
+        let _ = done.fetch_add(1)
+      })
+      k += 1
+    }
+  })
+  debug_assert(done.load() == 4, "all spawn workers must finish")
+  debug_assert(failures.load() == 0, "spawn workers reported roundtrip failures")
+}

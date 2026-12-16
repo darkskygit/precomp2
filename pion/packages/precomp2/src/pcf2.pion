@@ -1,7 +1,7 @@
 ///| PCF2 container framing: header, segment kinds, encoder, and streaming decoder.
 
 ///| PCF2 magic header bytes ("PCF2").
-pub let pcf2_magic : Bytes = "PCF2".to_bytes()
+pub let pcf2_magic : ImmBytes = ImmBytes::from_string("PCF2")
 
 ///| PCF2 container version emitted by writers. Readers accept v1 and v2.
 pub let pcf2_version : Int = 2
@@ -93,7 +93,7 @@ pub fn Pcf2Header::encode_into(
   if self.header_ext.length() > 65535 {
     return Err(Error::LengthOverflow)
   }
-  append_bytes(out, pcf2_magic)
+  append_imm_bytes(out, pcf2_magic)
   write_u16_le(self.version, out)
   write_u16_le(self.flags, out)
   write_u16_le(self.header_ext.length(), out)

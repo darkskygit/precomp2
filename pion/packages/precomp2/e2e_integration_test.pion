@@ -5,7 +5,7 @@ import "bzip2"
 import "flate"
 import "preflate"
 
-let e2e_minimal_jpg : Array[Int] = [
+let e2e_minimal_jpg : ImmArray[Int] = [
   255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 2, 0, 0, 1, 0, 1, 0, 0, 255,
   254, 0, 16, 76, 97, 118, 99, 54, 50, 46, 49, 49, 46, 49, 48, 48, 0, 255, 219,
   0, 67, 0, 8, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
@@ -18,7 +18,7 @@ let e2e_minimal_jpg : Array[Int] = [
   17, 3, 17, 0, 63, 0, 191, 128, 15, 255, 217,
 ]
 
-let e2e_minimal_png : Array[Int] = [
+let e2e_minimal_png : ImmArray[Int] = [
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
   0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218,
   99, 252, 255, 31, 0, 3, 3, 2, 0, 238, 254, 209, 228, 0, 0, 0, 0, 73, 69, 78,
@@ -173,11 +173,11 @@ fn e2e_make_valid_iccp_chunk() -> Bytes {
   arr_to_bytes(out)
 }
 
-fn e2e_find_webp_chunk(webp_bytes : Bytes, fourcc : Bytes) -> Option[Bytes] {
+fn e2e_find_webp_chunk(webp_bytes : Bytes, fourcc : ImmBytes) -> Option[Bytes] {
   let n = webp_bytes.length()
   if n < 12 ||
-  !bytes_starts_with(webp_bytes, "RIFF".to_bytes()) ||
-  !bytes_starts_with_at(webp_bytes, 8, "WEBP".to_bytes()) {
+  !bytes_starts_with(webp_bytes, ImmBytes::from_string("RIFF")) ||
+  !bytes_starts_with_at(webp_bytes, 8, ImmBytes::from_string("WEBP")) {
     return None
   }
   let mut off = 12
@@ -631,16 +631,16 @@ test "e2e_png_webp_lossless_rgb_rgba_alpha0_iccp_cicp_and_minimal" {
       Ok(Some(disp)) => {
         debug_assert(
           disp.length() >= 12 &&
-          bytes_starts_with(disp, "RIFF".to_bytes()) &&
-          bytes_starts_with_at(disp, 8, "WEBP".to_bytes()),
+          bytes_starts_with(disp, ImmBytes::from_string("RIFF")) &&
+          bytes_starts_with_at(disp, 8, ImmBytes::from_string("WEBP")),
           "png \{label} display must return RIFF/WEBP",
         )
         if label == "rgba_iccp" {
           debug_assert(
-            bytes_starts_with_at(disp, 12, "VP8X".to_bytes()),
+            bytes_starts_with_at(disp, 12, ImmBytes::from_string("VP8X")),
             "png rgba_iccp display should mux VP8X+ICCP",
           )
-          match e2e_find_webp_chunk(disp, "ICCP".to_bytes()) {
+          match e2e_find_webp_chunk(disp, ImmBytes::from_string("ICCP")) {
             Some(icc_payload) =>
             debug_assert(
               bytes_eq(icc_payload, e2e_make_valid_iccp_profile()),
@@ -649,7 +649,7 @@ test "e2e_png_webp_lossless_rgb_rgba_alpha0_iccp_cicp_and_minimal" {
             None => debug_assert(false, "png rgba_iccp display missing ICCP chunk")
           }
         } else if label == "rgba_cicp" {
-          match e2e_find_webp_chunk(disp, "ICCP".to_bytes()) {
+          match e2e_find_webp_chunk(disp, ImmBytes::from_string("ICCP")) {
             None => ()
             Some(_) => debug_assert(false, "png rgba_cicp display must suppress ICCP chunk")
           }

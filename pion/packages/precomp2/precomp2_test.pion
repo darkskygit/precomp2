@@ -3,7 +3,7 @@
 import "base64"
 import "flate"
 
-fn make_test_bytes(arr : Array[Int]) -> Bytes {
+fn make_test_bytes(arr : ImmArray[Int]) -> Bytes {
   let n = arr.length()
   let out = Bytes::new(n)
   let mut i = 0
@@ -484,7 +484,7 @@ test "pdf_syntax_ascii_predictors_legacy_bmp_and_stream_roundtrip" {
     ),
     "scanned payload mismatch",
   )
-  match scanned[0].dict.get("Name".to_bytes()) {
+  match scanned[0].dict.get(ImmBytes::from_string("Name")) {
     Some(PdfValue::Name(n)) =>
     debug_assert(bytes_eq(n, "FlateDecode".to_bytes()), "#61 escape failed")
     _ => debug_assert(false, "missing Name key")
