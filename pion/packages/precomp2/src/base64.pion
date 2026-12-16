@@ -10,9 +10,9 @@ struct Base64Block {
   decoded_len : Int
 }
 
-let crlf : Bytes = "\r\n".to_bytes()
+let crlf : ImmBytes = ImmBytes::from_string("\r\n")
 
-let crlfcrlf : Bytes = "\r\n\r\n".to_bytes()
+let crlfcrlf : ImmBytes = ImmBytes::from_string("\r\n\r\n")
 
 fn parse_base64_block(input : Bytes) -> Option[Base64Block] {
   let ilen = input.length()
@@ -336,7 +336,7 @@ fn decode_base64_segment(
     }
     let end = if l > elen - cursor { elen } else { cursor + l }
     append_bytes_slice(out, encoded, cursor, end)
-    append_bytes(out, crlf)
+    append_imm_bytes(out, crlf)
     cursor = end
     li += 1
   }

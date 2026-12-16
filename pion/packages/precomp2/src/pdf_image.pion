@@ -5,33 +5,33 @@ fn pdf_image_encode(
   dict : PdfValue,
   max_webp_pixels : UInt64,
 ) -> Result[Option[(Bytes, Bytes)], Error] {
-  match dict.get("Subtype".to_bytes()) {
+  match dict.get(ImmBytes::from_string("Subtype")) {
     Some(PdfValue::Name(n)) =>
     if !bytes_eq(n, "Image".to_bytes()) {
       return Ok(None)
     }
     _ => return Ok(None)
   }
-  let width = match dict.get("Width".to_bytes()) {
+  let width = match dict.get(ImmBytes::from_string("Width")) {
     Some(PdfValue::Int(n)) => if n <= 2147483647UL { n.to_int() } else { 0 }
     _ => 0
   }
-  let height = match dict.get("Height".to_bytes()) {
+  let height = match dict.get(ImmBytes::from_string("Height")) {
     Some(PdfValue::Int(n)) => if n <= 2147483647UL { n.to_int() } else { 0 }
     _ => 0
   }
-  let mask = match dict.get("ImageMask".to_bytes()) {
+  let mask = match dict.get(ImmBytes::from_string("ImageMask")) {
     Some(PdfValue::Bool(true)) => true
     _ => false
   }
-  let bits_u = match dict.get("BitsPerComponent".to_bytes()) {
+  let bits_u = match dict.get(ImmBytes::from_string("BitsPerComponent")) {
     Some(PdfValue::Int(n)) => n
     _ => if mask { 1UL } else { 8UL }
   }
   let colors = if mask {
     1
   } else {
-    match dict.get("ColorSpace".to_bytes()) {
+    match dict.get(ImmBytes::from_string("ColorSpace")) {
       Some(PdfValue::Name(n)) =>
       if bytes_eq(n, "DeviceGray".to_bytes()) || bytes_eq(n, "G".to_bytes()) {
         1

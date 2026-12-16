@@ -1,10 +1,10 @@
 ///| Reversible PDF ASCIIHexDecode and ASCII85Decode filter codecs.
 
-let hex_digits_lower : Bytes = "0123456789abcdef".to_bytes()
+let hex_digits_lower : ImmBytes = ImmBytes::from_string("0123456789abcdef")
 
-let ascii_hex_term : Bytes = ">".to_bytes()
+let ascii_hex_term : ImmBytes = ImmBytes::from_string(">")
 
-let ascii_a85_term : Bytes = "~>".to_bytes()
+let ascii_a85_term : ImmBytes = ImmBytes::from_string("~>")
 
 fn pdf_ascii_hex_digit(b : Byte) -> Result[Int, Error] {
   match pdf_hex_nibble(b) {

@@ -586,7 +586,7 @@ test "shared_fixture_pdf_v1_0_and_legacy_pdf_flate_paths" {
     }
   }
   debug_assert(decoded.length() == 140, "decoded pdf length 140")
-  debug_assert(bytes_starts_with(decoded, "%PDF-1.4\n1 0 obj".to_bytes()), "pdf header")
+  debug_assert(bytes_starts_with(decoded, ImmBytes::from_string("%PDF-1.4\n1 0 obj")), "pdf header")
 
   // Genuine legacy PdfFlate segment metadata validation (transform=1 predictor, transform=2 BMP)
   let pred_params = PdfDecodeParms::{ predictor: (12).to_byte(), colors: (3).to_byte(), bpc: (8).to_byte(), columns: 2U }

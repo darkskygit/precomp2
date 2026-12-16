@@ -52,7 +52,7 @@ fn pdf_resolve(
 
 fn pdf_should_resolve_key(k : Bytes) -> Bool {
   bytes_eq(k, "Filter".to_bytes()) ||
-  bytes_eq(k, kw_decode_parms) ||
+  bytes_eq_imm(k, kw_decode_parms) ||
   bytes_eq(k, "Width".to_bytes()) ||
   bytes_eq(k, "Height".to_bytes()) ||
   bytes_eq(k, "BitsPerComponent".to_bytes()) ||
@@ -76,7 +76,7 @@ fn pdf_resolve_dict(
             None => ()
           }
         }
-        if bytes_eq(k, kw_decode_parms) {
+        if bytes_eq_imm(k, kw_decode_parms) {
           match rv {
             PdfValue::Array(params) => {
               let resolved_params : Array[PdfValue] = []
