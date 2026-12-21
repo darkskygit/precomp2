@@ -177,6 +177,23 @@ fn encode_segments(
   depth : Int,
   budget : EncodeBudget,
 ) -> Result[Array[Pcf2Segment], Error] {
+  let before = budget.total_output
+  let segments = encode_candidates(input, config, depth, budget)?
+  if frames_fit_decoder(segments) {
+    return Ok(segments)
+  }
+  budget.total_output = before
+  let literal : Array[Pcf2Segment] = []
+  append_literal_range(input, literal, 0, input.length())
+  Ok(literal)
+}
+
+fn encode_candidates(
+  input : Bytes,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+) -> Result[Array[Pcf2Segment], Error] {
   match encode_unityfs(input, config, budget) {
     Ok(Some(segs)) => return Ok(segs)
     Err(e) => return Err(e)
@@ -220,6 +237,11 @@ fn encode_segments(
   match encode_zip(input, config, depth, budget) {
     Ok(Some(segs)) => return Ok(segs)
     Err(e) => return Err(e)
+    Ok(None) => ()
+  }
+  match encode_ebook(input, config, depth, budget) {
+    Ok(Some(segments)) => return Ok(segments)
+    Err(err) => return Err(err)
     Ok(None) => ()
   }
   match encode_pdf(input, config, depth, budget) {

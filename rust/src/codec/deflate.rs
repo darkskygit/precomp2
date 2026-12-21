@@ -11,6 +11,16 @@ use crate::{
 };
 
 pub(super) fn encode_deflate(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Option<Pcf2Segment>> {
+  encode_deflate_checked(input, config, depth, budget, None)
+}
+
+pub(super) fn encode_deflate_checked(
+  input: &[u8],
+  config: &EncodeConfig,
+  depth: u32,
+  budget: &mut EncodeBudget,
+  expected: Option<(u64, u32)>,
+) -> Result<Option<Pcf2Segment>> {
   if input.is_empty() {
     return Ok(None);
   }
@@ -25,6 +35,11 @@ pub(super) fn encode_deflate(input: &[u8], config: &EncodeConfig, depth: u32, bu
     return Ok(None);
   };
   if deflate_len != input.len() as u64 || (plain.len() as u64) > remaining {
+    return Ok(None);
+  }
+  if let Some((len, crc)) = expected
+    && (plain.len() as u64 != len || crc32fast::hash(&plain) != crc)
+  {
     return Ok(None);
   }
   let (payload_kind, payload) = choose_payload(plain, input.len(), config, depth, budget)?;

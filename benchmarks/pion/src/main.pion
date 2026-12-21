@@ -5,7 +5,7 @@ import "precomp2"
 fn usage(world : World) -> Int {
   io_eprintln(
     world,
-    "usage:\n  precomp2-bench-pion encode <in> <out> [--png-webp] [--pdf-predictor] [--iters N]\n  precomp2-bench-pion decode <in> <out> [--recover] [--iters N]\n  precomp2-bench-pion display <in> <out> [--iters N]\n  precomp2-bench-pion lz4hc <v1_10_0_l12|v1_9_1_l12|r131_l16> <in> <out> [--iters N]",
+    "usage:\n  precomp2-bench-pion encode <in> <out> [--png-webp] [--pdf-predictor] [--iters N]\n  precomp2-bench-pion decode <in> <out> [--recover] [--iters N]\n  precomp2-bench-pion <encode-stream|decode-stream|encode-zstd|decode-zstd|zstd-encode|zstd-decode> <in> <out> [--work-bytes N]\n  precomp2-bench-pion display <in> <out> [--iters N]\n  precomp2-bench-pion lz4hc <v1_10_0_l12|v1_9_1_l12|r131_l16> <in> <out> [--iters N]",
   )
   2
 }
@@ -81,6 +81,25 @@ pub fn main(world : World) -> Int {
     return usage(world)
   }
   let cmd = args[1]
+  if cmd == "decode-one" {
+    let input = match fs_read_bytes(world, args[2]) {
+      Ok(bytes) => bytes
+      Err(err) => { io_eprintln(world, err); return 1 }
+    }
+    let decoded = decode_one_frame(input)
+    return match decoded {
+      Ok(bytes) => match fs_write_bytes(world, args[3], bytes) {
+        Ok(_) => 0
+        Err(err) => { io_eprintln(world, err); 1 }
+      }
+      Err(err) => { io_eprintln(world, err.to_string()); 1 }
+    }
+  }
+  if cmd == "encode-stream" || cmd == "decode-stream" ||
+  cmd == "encode-zstd" || cmd == "decode-zstd" ||
+  cmd == "zstd-encode" || cmd == "zstd-decode" {
+    return stream_main(world, cmd, args)
+  }
   if cmd == "encode" {
     let in_path = args[2]
     let out_path = args[3]
@@ -290,5 +309,13 @@ pub fn main(world : World) -> Int {
     0
   } else {
     usage(world)
+  }
+}
+
+fn decode_one_frame(input : Bytes) -> Result[Bytes, precomp2::Error] {
+  let decoder = precomp2::Pcf2Decoder::new(input)?
+  match decoder.next_segment()? {
+    Some(segment) => precomp2::decode_one_segment(segment, precomp2::DecodeConfig::default())
+    None => Err(precomp2::Error::InvalidSegment("expected one segment"))
   }
 }

@@ -16,6 +16,7 @@ mod budget;
 mod bzip2;
 mod containers;
 mod deflate;
+mod ebooks;
 pub mod lz4;
 mod media;
 mod payload;
@@ -24,9 +25,13 @@ mod png;
 mod preflate;
 mod scanline;
 mod stream;
+mod stream_encode;
 mod unityfs;
 mod varint;
+mod zip_bounds;
 
+#[cfg(test)]
+mod stream_regressions;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +61,7 @@ use png::{decode_png_segment, decode_webp_bitmap, encode_png, encode_webp_lossle
 use preflate::preflate_analyze;
 use preflate::{PreflateAnalysis, parse_preflate_data, preflate_analyze_limited, preflate_reencode};
 use stream::{decode_segment_checked, read_varint_async};
+pub use stream_encode::{DEFAULT_SEGMENT_WORK_BYTES, encode_reader, encode_reader_with_limit};
 pub use unityfs::{Lz4Region, UnityFsReport, analyze as analyze_unityfs};
 use unityfs::{decode_unityfs_segment, encode_unityfs};
 use varint::{read_varint_slice, write_varint_vec};
@@ -157,6 +163,12 @@ pub fn decode_reader<R: Read, W: Write>(reader: R, writer: W, config: &DecodeCon
   }
   let mut budget = DecodeBudget::default();
   stream::decode_stream_to_writer(reader, writer, config, 0, &mut budget)
+}
+
+/// Decodes one independently framed segment after a caller has located it.
+pub fn decode_one_segment(segment: &Pcf2Segment, config: &DecodeConfig) -> Result<Vec<u8>> {
+  segment.validate()?;
+  Ok(decode_segment_checked(segment, config, 0, &mut DecodeBudget::default())?.into_owned())
 }
 
 /// Extracts image bytes for a fast preview without reconstructing PNG IDAT.
@@ -323,6 +335,21 @@ pub async fn decode_async<R: AsyncRead + Unpin>(mut reader: R, config: &DecodeCo
 }
 
 fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Vec<Pcf2Segment>> {
+  let before = budget.total_output;
+  let segments = encode_candidates(input, config, depth, budget)?;
+  if segments.iter().all(budget::fits_decoder_frame) {
+    return Ok(segments);
+  }
+  budget.total_output = before;
+  Ok(
+    input
+      .chunks(stream_encode::LITERAL_CHUNK)
+      .map(|chunk| Pcf2Segment::lit(chunk.to_vec()))
+      .collect(),
+  )
+}
+
+fn encode_candidates(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Vec<Pcf2Segment>> {
   if let Some(segments) = encode_unityfs(input, config, budget)? {
     return Ok(segments);
   }
@@ -348,6 +375,9 @@ fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut
     return Ok(vec![segment]);
   }
   if let Some(segments) = encode_zip(input, config, depth, budget)? {
+    return Ok(segments);
+  }
+  if let Some(segments) = ebooks::encode_ebook(input, config, depth, budget)? {
     return Ok(segments);
   }
   if let Some(segments) = encode_pdf(input, config, depth, budget)? {

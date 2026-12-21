@@ -5,6 +5,7 @@ import argparse
 import base64
 import bz2
 import hashlib
+import io
 import json
 import pathlib
 import struct
@@ -12,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import zlib
+import zipfile
+from unittest.mock import patch
 
 
 def require(cond: bool, msg: str) -> None:
@@ -128,6 +131,97 @@ def make_pdf_with_predictor() -> bytes:
         f"/DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns {cols} >> >>\n"
     ).encode("ascii")
     return header + dict_bytes + b"stream\n" + comp + b"\nendstream\nendobj\n%%EOF\n"
+
+
+class UnseekableBuffer(io.BytesIO):
+    def seek(self, *args):
+        raise io.UnsupportedOperation("unseekable")
+
+
+def make_zip(entries, *, zip64=False, descriptors=False, corrupt_entry=None):
+    target = UnseekableBuffer() if descriptors else io.BytesIO()
+    with patch.object(zipfile, "ZIP64_LIMIT", 128 if zip64 else zipfile.ZIP64_LIMIT):
+        with zipfile.ZipFile(target, "w") as archive:
+            for name, data, method in entries:
+                archive.writestr(name, data, compress_type=method)
+    data = target.getvalue()
+    if corrupt_entry is not None:
+        data = bytearray(data)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            offset = archive.getinfo(corrupt_entry).header_offset
+        name_len, extra_len = struct.unpack_from("<HH", data, offset + 26)
+        data[offset + 30 + name_len + extra_len + 2] ^= 1
+        data = bytes(data)
+    return data
+
+
+def make_umd(text, image):
+    def section(kind, data):
+        return struct.pack("<BHBB", 0x23, kind, 0, len(data) + 5) + data
+
+    def block(tag, data):
+        return struct.pack("<BII", 0x24, tag, len(data) + 9) + data
+
+    return (
+        struct.pack("<I", 0xDE9A9B89)
+        + section(1, b"\x01\x00\x00")
+        + section(2, "海辺の本".encode("utf-16le"))
+        + section(11, struct.pack("<I", len(text)))
+        + block(0x2001, zlib.compress(text))
+        + section(0x82, b"\x01" + struct.pack("<I", 0x1001))
+        + block(0x1001, image)
+    )
+
+
+def make_palm_database(records, identifier=b"BOOKMOBI"):
+    header = bytearray(78 + 8 * len(records) + 2)
+    header[:4] = b"Book"
+    header[60:68] = identifier
+    struct.pack_into(">H", header, 76, len(records))
+    offset = len(header)
+    for index, record in enumerate(records):
+        struct.pack_into(">II", header, 78 + 8 * index, offset, index + 1)
+        offset += len(record)
+    return bytes(header) + b"".join(records)
+
+
+def pdf_step_tags(meta):
+    require(meta[0] == 0, "unexpected PDF segment metadata version")
+    count, pos = read_varint(meta, 1)
+    tags = []
+    for _ in range(count):
+        tags.append(meta[pos])
+        _, pos = read_varint(meta, pos + 1)
+        length, pos = read_varint(meta, pos)
+        pos += length
+    require(pos == len(meta), "trailing PDF segment metadata")
+    return tags
+
+
+def check_stream_interop(name, data, expected, rust_bin, pion_bin, tmp, flags=(), bounded=False):
+    src = tmp / f"{name}.in"
+    src.write_bytes(data)
+    binaries = {"rust": rust_bin, "pion": pion_bin}
+    outputs = {}
+    for lang, binary in binaries.items():
+        encoded = tmp / f"{name}.{lang}.pcf"
+        commands = ["encode-stream"] if bounded else ["encode", "encode-stream"]
+        for cmd in commands:
+            run_cli(binary, [cmd, str(src), str(encoded), *flags])
+            wire = encoded.read_bytes()
+            segments = parse_pcf2_segments(wire)
+            kinds = [kind for kind, _, _ in segments if kind != 0]
+            require(kinds == expected, f"{name} {lang} {cmd}: expected {expected}, got {kinds}")
+            if bounded:
+                literals = [payload for kind, _, payload in segments if kind == 0]
+                require(max(map(len, literals)) == 65536, f"{name} {lang}: missing 64 KiB fallback")
+            peer = binaries["pion" if lang == "rust" else "rust"]
+            decoded = tmp / f"{name}.{lang}.out"
+            for decoder in ("decode", "decode-stream"):
+                run_cli(peer, [decoder, str(encoded), str(decoded)])
+                require(decoded.read_bytes() == data, f"{name} {lang} {cmd}/{decoder}: byte mismatch")
+            outputs[f"{lang}_{cmd}"] = len(wire)
+    return {"name": name, "orig_bytes": len(data), "segment_kinds": expected, **outputs}
 
 
 def make_mjpg_without_dht(minimal_jpg: bytes) -> bytes:
@@ -526,6 +620,95 @@ def main() -> int:
             f"  [PASS] pdf_stream_predictor: orig={r_pdf_pred['orig_bytes']}B "
             f"rust_pcf={r_pdf_pred['rust_pcf_bytes']}B pion_pcf={r_pdf_pred['pion_pcf_bytes']}B kinds=[0, 10, 0]"
         )
+
+        for lang in ("rust", "pion"):
+            segments = parse_pcf2_segments((tmp / f"pdf_stream_predictor.{lang}.pcf").read_bytes())
+            require(pdf_step_tags(segments[1][1])[:2] == [2, 3], f"{lang}: predictor step missing")
+
+        jpg = (args.fixtures_dir / "minimal.jpg").read_bytes()
+        png = (args.fixtures_dir / "minimal.png").read_bytes()
+        zip_entries = [
+            ("cover.jpg", jpg, zipfile.ZIP_STORED),
+            ("drawing.png", png, zipfile.ZIP_STORED),
+            ("chapter.txt", deflate_plain, zipfile.ZIP_DEFLATED),
+        ]
+        stream_cases = [
+            ("zip_stored_images", make_zip(zip_entries), [5, 4, 1], (), False),
+            ("zip64_descriptor", make_zip(zip_entries, zip64=True, descriptors=True), [5, 4, 1], (), False),
+            ("zip_bad_stored_crc", make_zip(zip_entries, corrupt_entry="cover.jpg"), [4, 1], (), False),
+            ("umd_text_cover", make_umd("章の本文。".encode("utf-16le") * 256, jpg), [2, 5], (), False),
+            ("palm_image_records", make_palm_database([b"\0" * 32, jpg, png]), [5, 4], (), False),
+            (
+                "zip_oversize_then_image",
+                make_zip([("large.bin", b"x" * 150000, zipfile.ZIP_STORED), zip_entries[0]]),
+                [5],
+                ("--work-bytes", "2048"),
+                True,
+            ),
+        ]
+        large_pdf_payload = zlib.compress(b"large stream" * 18000, 0)
+        large_pdf = (
+            b"%PDF-1.4\n9 0 obj\n"
+            + f"<< /Length {len(large_pdf_payload)} /Filter /FlateDecode >>\nstream\n".encode()
+            + large_pdf_payload
+            + b"\nendstream\nendobj\n"
+            + pdf_pred_data.split(b"\n", 1)[1]
+        )
+        stream_cases.append((
+            "pdf_oversize_then_predictor", large_pdf, [10],
+            ("--work-bytes", "2048", "--pdf-predictor"), True,
+        ))
+        high_ratio_chapter = (b"<p>repeated sentence in the XHTML chapter</p>\n" * 100_000)
+        high_ratio_book = make_zip([
+            ("chapter.xhtml", high_ratio_chapter, zipfile.ZIP_DEFLATED),
+            ("cover.jpg", jpg, zipfile.ZIP_STORED),
+        ])
+        stream_cases.append(("high_ratio_xhtml_then_cover", high_ratio_book, [5], (), False))
+        results["stream_interop"] = []
+        for name, data, kinds, flags, bounded in stream_cases:
+            results["stream_interop"].append(check_stream_interop(
+                name, data, kinds, args.rust_bin, args.pion_bin, tmp, flags, bounded,
+            ))
+            print(f"  [PASS] {name}: transforms={kinds} both directions")
+
+        # Fetch one indexed PCF2 image by offset and length without exposing
+        # any preceding bytes or the next image to either decoder.
+        prefix = b"unrelated" * 9000
+        src_jpg = tmp / "indexed_image.jpg"
+        src_jpg.write_bytes(jpg)
+        for producer, consumer in ((args.rust_bin, args.pion_bin), (args.pion_bin, args.rust_bin)):
+            only = tmp / "one_image.pcf"
+            run_cli(producer, ["encode", str(src_jpg), str(only)])
+            frame = only.read_bytes()
+            require([seg[0] for seg in parse_pcf2_segments(frame)] == [5], "expected one indexed JPEG segment")
+            pack = tmp / "images.pack"
+            pack.write_bytes(prefix + frame + prefix)
+            with pack.open("rb") as reader:
+                reader.seek(len(prefix))
+                only.write_bytes(reader.read(len(frame)))
+            out = tmp / "indexed_image.out"
+            run_cli(consumer, ["decode-one", str(only), str(out)])
+            require(out.read_bytes() == jpg, "indexed JPEG decode mismatch")
+        results["indexed_jpeg"] = {"offset": len(prefix), "rust_to_pion": "PASS", "pion_to_rust": "PASS"}
+
+        # The transformed segment spans several 64 KiB Zstandard reads.
+        large = bytes((i // 257 + i) & 255 for i in range(200000))
+        input_path = tmp / "zstd_large_segment.zlib"
+        input_path.write_bytes(zlib.compress(large))
+        rust_pcf = tmp / "zstd_large_segment.rust.pcf"
+        layered = tmp / "zstd_large_segment.zst"
+        decoded = tmp / "zstd_large_segment.dec"
+        run_cli(args.rust_bin, ["encode-stream", str(input_path), str(rust_pcf)])
+        run_cli(args.pion_bin, ["zstd-encode", str(rust_pcf), str(layered)])
+        run_cli(args.pion_bin, ["decode-zstd", str(layered), str(decoded)])
+        require(decoded.read_bytes() == input_path.read_bytes(), "Rust PCF2 -> Pion Zstd reader mismatch")
+        run_cli(args.pion_bin, ["encode-zstd", str(input_path), str(layered)])
+        run_cli(args.pion_bin, ["zstd-decode", str(layered), str(rust_pcf)])
+        require(len(parse_pcf2_segments(rust_pcf.read_bytes())[0][2]) > 131072, "fixture lacks multi-chunk segment")
+        run_cli(args.rust_bin, ["decode-stream", str(rust_pcf), str(decoded)])
+        require(decoded.read_bytes() == input_path.read_bytes(), "Pion Zstd sink -> Rust PCF2 mismatch")
+        results["zstd_pipeline"] = {"input_bytes": input_path.stat().st_size, "rust_to_pion": "PASS", "pion_to_rust": "PASS"}
+        print("  [PASS] zstd_pipeline: multi-chunk transforms cross both language readers")
 
         # Legacy SegmentKind::PdfFlate (kind 9, read-only compatibility) bidirectional decode verification
         r_zlib_segs = parse_pcf2_segments((tmp / "zlib_L6.rust.pcf").read_bytes())

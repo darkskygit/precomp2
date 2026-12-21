@@ -4,4 +4,7 @@ name    = "precomp2_bench_pion"
 version = "0.1.0"
 
 [dependencies]
+fs = { std = true }
+ioerr = { std = true }
 precomp2 = { path = "../../pion/packages/precomp2" }
+zstd = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/zstd" }

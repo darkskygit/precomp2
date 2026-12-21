@@ -83,22 +83,47 @@ fn pdf_hex_nibble(b : Byte) -> Option[Int] {
   }
 }
 
+let pdf_metadata_bytes : Int = 8388608
+
+let pdf_metadata_records : Int = 16384
+
 struct PdfParser {
-  data : Bytes
+  data : PdfInput
   mut pos : Int
+  mut window_eof : Bool
+  mut metadata_remaining : Int
+}
+
+fn PdfParser::new(data : PdfInput, pos : Int) -> PdfParser {
+  PdfParser::{ data, pos, window_eof: false, metadata_remaining: pdf_metadata_bytes }
+}
+
+fn PdfParser::reserve_metadata(self : PdfParser, size : Int) -> Bool {
+  if self.metadata_remaining < size {
+    self.metadata_remaining = -1
+    return false
+  }
+  self.metadata_remaining -= size
+  true
+}
+
+fn PdfParser::mark_unclosed(self : PdfParser) -> Unit {
+  match self.data.read_at {
+    Some(_) => self.window_eof = true
+    None => ()
+  }
 }
 
 fn PdfParser::skip(self : PdfParser) -> Unit {
-  let len = self.data.length()
   while true {
-    while self.pos < len && pdf_whitespace(self.data[self.pos]) {
+    while self.pos < self.data.length() && pdf_whitespace(self.data.at(self.pos)) {
       self.pos += 1
     }
-    if self.pos >= len || self.data[self.pos] != (0x25).to_byte() {
+    if self.pos >= self.data.length() || self.data.at(self.pos) != (0x25).to_byte() {
       break
     }
-    while self.pos < len {
-      let c = self.data[self.pos].to_int()
+    while self.pos < self.data.length() {
+      let c = self.data.at(self.pos).to_int()
       if c == 0x0A || c == 0x0D {
         break
       }
@@ -112,8 +137,8 @@ fn PdfParser::word(self : PdfParser, w : ImmBytes) -> Bool {
   let wlen = w.length()
   let end = self.pos + wlen
   if end <= self.data.length() &&
-  bytes_starts_with_at(self.data, self.pos, w) &&
-  (end == self.data.length() || pdf_delimiter(self.data[end])) {
+  self.data.matches_at(self.pos, w) &&
+  (end == self.data.length() || pdf_delimiter(self.data.at(end))) {
     self.pos = end
     true
   } else {
@@ -123,13 +148,12 @@ fn PdfParser::word(self : PdfParser, w : ImmBytes) -> Bool {
 
 fn PdfParser::number(self : PdfParser) -> Option[UInt64] {
   self.skip()
-  let len = self.data.length()
   let start = self.pos
   let mut acc : UInt64 = 0UL
   let max_div10 : UInt64 = 1844674407370955161UL
   let mut overflow = false
-  while self.pos < len {
-    let v = self.data[self.pos].to_int()
+  while self.pos < self.data.length() {
+    let v = self.data.at(self.pos).to_int()
     if v < 0x30 || v > 0x39 {
       break
     }
@@ -143,7 +167,7 @@ fn PdfParser::number(self : PdfParser) -> Option[UInt64] {
   }
   if start == self.pos ||
   overflow ||
-  (self.pos < len && !pdf_delimiter(self.data[self.pos])) {
+  (self.pos < self.data.length() && !pdf_delimiter(self.data.at(self.pos))) {
     return None
   }
   Some(acc)
@@ -173,31 +197,36 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
   if depth > 32 {
     return None
   }
-  self.skip()
-  let len = self.data.length()
-  if self.pos >= len {
+  if !self.reserve_metadata(64) {
     return None
   }
-  let b = self.data[self.pos].to_int()
+  self.skip()
+  if self.pos >= self.data.length() {
+    return None
+  }
+  let b = self.data.at(self.pos).to_int()
   if b == 0x2F {
     // '/'
     self.pos += 1
     let name : Array[Byte] = []
-    while self.pos < len {
-      let c = self.data[self.pos]
+    while self.pos < self.data.length() {
+      let c = self.data.at(self.pos)
       if pdf_delimiter(c) {
         break
       }
+      if !self.reserve_metadata(1) {
+        return None
+      }
       if c == (0x23).to_byte() {
         // '#'
-        if self.pos + 2 >= len {
+        if self.pos + 2 >= self.data.length() {
           return None
         }
-        let hi = match pdf_hex_nibble(self.data[self.pos + 1]) {
+        let hi = match pdf_hex_nibble(self.data.at(self.pos + 1)) {
           Some(v) => v
           None => return None
         }
-        let lo = match pdf_hex_nibble(self.data[self.pos + 2]) {
+        let lo = match pdf_hex_nibble(self.data.at(self.pos + 2)) {
           Some(v) => v
           None => return None
         }
@@ -216,7 +245,7 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
     let items : Array[PdfValue] = []
     while true {
       self.skip()
-      if self.pos < len && self.data[self.pos] == (0x5D).to_byte() {
+      if self.pos < self.data.length() && self.data.at(self.pos) == (0x5D).to_byte() {
         self.pos += 1
         break
       }
@@ -227,16 +256,16 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
     }
     return Some(PdfValue::Array(items))
   }
-  if b == 0x3C && self.pos + 1 < len && self.data[self.pos + 1] == (0x3C).to_byte() {
+  if b == 0x3C && self.pos + 1 < self.data.length() && self.data.at(self.pos + 1) == (0x3C).to_byte() {
     // '<<'
     self.pos += 2
     let items : Array[(Bytes, PdfValue)] = []
     let seen : Map[String, Bool] = Map::new()
     while true {
       self.skip()
-      if self.pos + 1 < len &&
-      self.data[self.pos] == (0x3E).to_byte() &&
-      self.data[self.pos + 1] == (0x3E).to_byte() {
+      if self.pos + 1 < self.data.length() &&
+      self.data.at(self.pos) == (0x3E).to_byte() &&
+      self.data.at(self.pos + 1) == (0x3E).to_byte() {
         self.pos += 2
         break
       }
@@ -263,14 +292,16 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
     self.pos += 1
     let mut nesting = 1
     while nesting > 0 {
-      if self.pos >= len {
+      if self.pos >= self.data.length() {
+        self.mark_unclosed()
         return None
       }
-      let c = self.data[self.pos].to_int()
+      let c = self.data.at(self.pos).to_int()
       self.pos += 1
       if c == 0x5C {
         // '\\'
-        if self.pos >= len {
+        if self.pos >= self.data.length() {
+          self.mark_unclosed()
           return None
         }
         self.pos += 1
@@ -286,10 +317,11 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
     // '<' hex string
     self.pos += 1
     while true {
-      if self.pos >= len {
+      if self.pos >= self.data.length() {
+        self.mark_unclosed()
         return None
       }
-      if self.data[self.pos] == (0x3E).to_byte() {
+      if self.data.at(self.pos) == (0x3E).to_byte() {
         self.pos += 1
         break
       }
@@ -303,7 +335,7 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
       Some(v) => v
       None => {
         self.pos = start
-        while self.pos < len && !pdf_delimiter(self.data[self.pos]) {
+        while self.pos < self.data.length() && !pdf_delimiter(self.data.at(self.pos)) {
           self.pos += 1
         }
         return Some(PdfValue::Other)
@@ -330,7 +362,7 @@ fn PdfParser::value(self : PdfParser, depth : Int) -> Option[PdfValue] {
     return Some(PdfValue::Null)
   }
   let start = self.pos
-  while self.pos < len && !pdf_delimiter(self.data[self.pos]) {
+  while self.pos < self.data.length() && !pdf_delimiter(self.data.at(self.pos)) {
     self.pos += 1
   }
   if start == self.pos {

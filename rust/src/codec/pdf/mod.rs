@@ -28,7 +28,9 @@ mod ascii;
 mod image;
 mod legacy;
 mod predictor;
+mod stream;
 mod syntax;
+pub(super) use stream::visit_pdf;
 #[cfg(test)]
 mod tests;
 
@@ -101,32 +103,16 @@ pub(super) fn encode_pdf_with_stats(
   for stream in syntax::streams(input) {
     stats.streams += 1;
     let bytes = &input[stream.range.clone()];
-    let before = budget.total_output;
-    let encoded = encode_stream(bytes, &stream.dict, config, depth, budget);
-    let segment = match encoded {
-      Ok(Some(segment)) => {
-        let decode_config = DecodeConfig {
-          max_depth: config.max_depth,
-          max_total_output: config.max_total_output,
-          recover: false,
-        };
-        match decode_pdf_stream(&segment, &decode_config, depth, &mut DecodeBudget::default()) {
-          Ok(restored) if restored == bytes => segment,
-          _ => {
-            budget.total_output = before;
-            stats.fallback += 1;
-            continue;
-          }
-        }
-      }
-      _ => {
-        budget.total_output = before;
-        stats.fallback += 1;
-        continue;
-      }
+    let Some(segment) = transform_checked(bytes, &stream.dict, config, depth, budget) else {
+      stats.fallback += 1;
+      continue;
     };
     if cursor < stream.range.start {
-      result.push(Pcf2Segment::lit(input[cursor..stream.range.start].to_vec()));
+      result.extend(
+        input[cursor..stream.range.start]
+          .chunks(super::stream_encode::LITERAL_CHUNK)
+          .map(|chunk| Pcf2Segment::lit(chunk.to_vec())),
+      );
     }
     count_steps(&segment, stats)?;
     result.push(segment);
@@ -134,9 +120,33 @@ pub(super) fn encode_pdf_with_stats(
     cursor = stream.range.end;
   }
   if cursor < input.len() {
-    result.push(Pcf2Segment::lit(input[cursor..].to_vec()));
+    result.extend(
+      input[cursor..]
+        .chunks(super::stream_encode::LITERAL_CHUNK)
+        .map(|chunk| Pcf2Segment::lit(chunk.to_vec())),
+    );
   }
   Ok(Some(result))
+}
+
+fn transform_checked(bytes: &[u8], dict: &Value, config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Option<Pcf2Segment> {
+  let before = budget.total_output;
+  if let Ok(Some(segment)) = encode_stream(bytes, dict, config, depth, budget)
+    && super::budget::fits_decoder_frame(&segment)
+  {
+    let decoder = DecodeConfig {
+      max_depth: config.max_depth,
+      max_total_output: config.max_total_output,
+      recover: false,
+    };
+    if let Ok(restored) = decode_pdf_stream(&segment, &decoder, depth, &mut DecodeBudget::default())
+      && restored == bytes
+    {
+      return Some(segment);
+    }
+  }
+  budget.total_output = before;
+  None
 }
 
 fn filters(dict: &Value) -> Result<Vec<(Vec<u8>, Value)>> {

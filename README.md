@@ -33,10 +33,12 @@ Both implementations share the same **PCF2** container framing (`SegmentKind` ta
 | JPEG (incl. MJPG without DHT) | `Jpg` (5) | ✅ | ✅ | **Byte-exact bidirectional** (Dropbox Lepton v1 `0xCF 0x84` wire format) |
 | PDF streams (Flate, DCT, ASCIIHex/85, predictors, legacy BMP) | `PdfFlate` (9, legacy read), `PdfStream` (10) | ✅ | ✅ | **Byte-exact bidirectional** (`decode_bytes` across all PDF stream variants) |
 
+ZIP/EPUB/CBZ entries use the archive directory, including ZIP64 and data descriptors. Deflated entries use the DEFLATE transform. Stored JPEG and PNG entries, UMD zlib and image blocks, and image or zlib payloads at supported Palm Database record boundaries reuse the same codecs. Unsupported payloads and gaps stay literal.
+
 ## Repository Layout
 
 - `rust/`: Reference Rust crate (`precomp2`, `#![forbid(unsafe_code)]`), including `tests/lz4-reference`, `examples/`, `fuzz/`, and `tools/lz4-matrix/`.
-- `pion/`: Pure-Pion workspace (`packages/precomp2`), pulling `base64`, `bzip2`, `flate`, `lepton`, `preflate`, and `webp` directly from [`AFK-surf/pion-packages`](https://github.com/AFK-surf/pion-packages).
+- `pion/`: Pure-Pion workspace (`packages/precomp2`), pulling `base64`, `bzip2`, `flate`, `lepton`, `preflate`, `slices`, `webp`, and `zip` directly from [`AFK-surf/pion-packages`](https://github.com/AFK-surf/pion-packages).
 - `fixtures/`: Shared binary test fixtures (JPEG, PNG, legacy v1 PCF2, and `qpdf` PDFs).
 - `benchmarks/`: Head-to-head Rust (`--release`) vs Pion (`--release`) benchmark suite and cross-language PCF2 interoperability harness (`benchmarks/run.sh`, `benchmarks/RESULTS.md`).
 
@@ -96,6 +98,14 @@ Compile directly to Wasm32 without host bindings:
 ```sh
 pionc build --target wasm32 --no-main -o /tmp/precomp2.wasm pion/packages/precomp2
 ```
+
+### Streaming
+
+Rust `encode_reader` accepts a seekable reader and a writer. Pion `encode_to_sink` accepts the source length, a positioned read callback, and a sink callback. Seekable input lets the encoder read ZIP directories and resolve PDF indirect references without loading the whole book. Use `encode_reader_with_limit` or `encode_to_sink_with_limit` to change the default 16 MiB per-segment transform limit. Oversized payloads stay literal in chunks of at most 64 KiB. The encoder also checks the decoder's frame-size limits before committing a transform. ZIP parsing caps the directory at 100,000 entries and 16 MiB of metadata. PDF scanning caps its retained object and stream metadata before transforming any payloads.
+
+Rust `decode_reader` and Pion `decode_reader_to_sink` read sequentially and emit decoded output immediately. Literal segments are copied in chunks. A transformed segment is buffered for reconstruction and checked against its declared original size. The sink can forward output to a Zstandard stream, and a Zstandard decoder can supply bytes to the sequential PCF2 reader. Stream operations may emit bytes before returning an error. Use buffered decoding for recovery mode.
+
+`decode_one_segment` restores an independently located segment without decoding earlier segments. A standalone encoded JPEG still carries the PCF2 header and segment framing.
 
 ## Build & Test
 

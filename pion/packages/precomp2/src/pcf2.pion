@@ -198,6 +198,14 @@ pub fn Pcf2Segment::validate(self : Pcf2Segment) -> Result[Unit, Error] {
   Ok(())
 }
 
+fn encode_segment_prefix(self : Pcf2Segment, out : Array[Byte]) -> Unit {
+  out.push(self.kind)
+  out.push(self.flags)
+  write_varint(self.orig_len, out)
+  write_varint(self.meta.length().to_int64().to_uint64(), out)
+  write_varint(self.data.length().to_int64().to_uint64(), out)
+}
+
 ///| Encode this segment into `out`.
 pub fn Pcf2Segment::encode_into(
   self : Pcf2Segment,
@@ -207,11 +215,7 @@ pub fn Pcf2Segment::encode_into(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  out.push(self.kind)
-  out.push(self.flags)
-  write_varint(self.orig_len, out)
-  write_varint(self.meta.length().to_int64().to_uint64(), out)
-  write_varint(self.data.length().to_int64().to_uint64(), out)
+  encode_segment_prefix(self, out)
   append_bytes(out, self.meta)
   append_bytes(out, self.data)
   Ok(())

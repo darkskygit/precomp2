@@ -1,6 +1,15 @@
 use std::io::{self, Write};
 
-use crate::error::{Error, Result};
+use crate::{
+  error::{Error, Result},
+  pcf2::{Pcf2Segment, segment_data_limit, segment_meta_limit},
+};
+
+pub(super) fn fits_decoder_frame(segment: &Pcf2Segment) -> bool {
+  let cap = super::stream::segment_input_limit(&super::DecodeConfig::default());
+  segment.meta.len() as u64 <= segment_meta_limit(segment.orig_len, cap)
+    && segment.data.len() as u64 <= segment_data_limit(segment.orig_len, cap)
+}
 
 #[derive(Default)]
 pub(super) struct EncodeBudget {
