@@ -1,0 +1,180 @@
+///| Native benchmark adapters for PCF2 and Zstandard streams.
+
+import "fs"
+import "ioerr"
+import "precomp2"
+import "zstd"
+
+let chunk_size : Int = 65536
+
+fn file_read(world : World, input : fs::File, want : Int) -> Result[Bytes, precomp2::Error] {
+  match fs::read(world, input, want) {
+    Ok(fs::ReadChunk::Data(data)) => Ok(data)
+    Ok(fs::ReadChunk::Eof) => Ok(Bytes::new(0))
+    Err(err) => Err(precomp2::Error::Other(err.to_string()))
+  }
+}
+
+fn file_read_at(
+  world : World, input : fs::File, offset : Int64, want : Int,
+) -> Result[Bytes, precomp2::Error] {
+  let data = Bytes::new(want)
+  match fs::read_at(world, input, offset, data) {
+    Ok(got) => Ok(if got == want { data } else { data.slice(0, got) })
+    Err(err) => Err(precomp2::Error::Other(err.to_string()))
+  }
+}
+
+fn file_write(world : World, output : fs::File, data : Bytes) -> Result[Unit, precomp2::Error] {
+  match fs::write_all(world, output, data) {
+    Ok(()) => Ok(())
+    Err(err) => Err(precomp2::Error::Other(err.to_string()))
+  }
+}
+
+fn zstd_error(err : zstd::ZstdError) -> precomp2::Error {
+  precomp2::Error::Other(zstd::zstd_error_to_string(err))
+}
+
+fn stream_code(
+  world : World, cmd : String, input : fs::File, output : fs::File, size : Int64,
+  config : precomp2::EncodeConfig, max_segment : Int,
+) -> Result[Unit, precomp2::Error] {
+  let sink = fn(data : Bytes) -> Result[Unit, precomp2::Error] {
+    file_write(world, output, data)
+  }
+  if cmd == "encode-stream" || cmd == "encode-zstd" || cmd == "zstd-encode" {
+    let at = fn(offset : Int64, want : Int) -> Result[Bytes, precomp2::Error] {
+      file_read_at(world, input, offset, want)
+    }
+    if cmd == "encode-stream" {
+      return precomp2::encode_to_sink_with_limit(size, at, sink, config, max_segment)
+    }
+    let z = match zstd::ZstdStreamEncoder::with_window_log(3, true, 23) {
+      Ok(encoder) => encoder
+      Err(err) => return Err(zstd_error(err))
+    }
+    let compress = fn(data : Bytes) -> Result[Unit, precomp2::Error] {
+      let mut start = 0
+      while start < data.length() {
+        let remaining = data.length() - start
+        let n = if remaining < chunk_size { remaining } else { chunk_size }
+        let chunk = if start == 0 && n == data.length() { data } else { data.slice(start, start + n) }
+        match z.write(chunk) {
+          Ok(compressed) => sink(compressed)?
+          Err(err) => return Err(zstd_error(err))
+        }
+        start += n
+      }
+      Ok(())
+    }
+    if cmd == "encode-zstd" {
+      precomp2::encode_to_sink_with_limit(size, at, compress, config, max_segment)?
+    } else {
+      while true {
+        let data = file_read(world, input, chunk_size)?
+        if data.length() == 0 {
+          break
+        }
+        compress(data)?
+      }
+    }
+    return match z.finish() {
+      Ok(data) => sink(data)
+      Err(err) => Err(zstd_error(err))
+    }
+  }
+  let decode_config = precomp2::DecodeConfig::default()
+  if cmd == "decode-stream" {
+    let read = fn(want : Int) -> Result[Bytes, precomp2::Error] { file_read(world, input, want) }
+    let _ = precomp2::decode_reader_to_sink(read, sink, decode_config)?
+    return Ok(())
+  }
+  let z = zstd::ZstdStreamDecoder::new()
+  let mut pending = false
+  let read = fn(want : Int) -> Result[Bytes, precomp2::Error] {
+    while true {
+      let bytes = if pending {
+        Bytes::new(0)
+      } else {
+        let data = file_read(world, input, chunk_size)?
+        if data.length() == 0 {
+          return match z.finish() {
+            Ok(()) => Ok(data)
+            Err(err) => Err(zstd_error(err))
+          }
+        }
+        data
+      }
+      match z.decode(bytes, 2147483647, want) {
+        Ok(part) => {
+          pending = part.has_more
+          if part.data.length() > 0 {
+            return Ok(part.data)
+          }
+        }
+        Err(err) => return Err(zstd_error(err))
+      }
+    }
+    Ok(Bytes::new(0))
+  }
+  if cmd == "zstd-decode" {
+    while true {
+      let data = read(chunk_size)?
+      if data.length() == 0 {
+        return Ok(())
+      }
+      sink(data)?
+    }
+  }
+  let _ = precomp2::decode_reader_to_sink(read, sink, decode_config)?
+  if read(1)?.length() != 0 {
+    return Err(precomp2::Error::InvalidSegment("extra PCF2 data in Zstandard frame"))
+  }
+  Ok(())
+}
+
+fn stream_main(world : World, cmd : String, args : Array[String]) -> Int {
+  let mut max_segment = precomp2::default_segment_work_bytes
+  let mut config = precomp2::EncodeConfig::default()
+  let mut k = 4
+  while k < args.length() {
+    if args[k] == "--work-bytes" && k + 1 < args.length() {
+      k += 1
+      max_segment = match parse_positive_int(args[k]) {
+        Some(n) => n
+        None => return usage(world)
+      }
+    } else {
+      match encode_flag(config, args[k]) {
+        Some(next) => config = next
+        None => return usage(world)
+      }
+    }
+    k += 1
+  }
+  let size = match fs::stat(world, args[2]) {
+    Ok(meta) => meta.size
+    Err(err) => { io_eprintln(world, err.to_string()); return 1 }
+  }
+  let input = match fs::open_read(world, args[2]) {
+    Ok(file) => file
+    Err(err) => { io_eprintln(world, err.to_string()); return 1 }
+  }
+  let output = match fs::create(world, args[3]) {
+    Ok(file) => file
+    Err(err) => {
+      let _ = fs::close(world, input)
+      io_eprintln(world, err.to_string())
+      return 1
+    }
+  }
+  let result = stream_code(world, cmd, input, output, size, config, max_segment)
+  let _ = fs::close(world, input)
+  let output_status = fs::close(world, output)
+  match (result, output_status) {
+    (Err(err), _) => { io_eprintln(world, err.to_string()); 1 }
+    (_, Err(err)) => { io_eprintln(world, err.to_string()); 1 }
+    _ => 0
+  }
+}

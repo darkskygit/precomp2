@@ -1,0 +1,95 @@
+test "probe_classifies_complete_magic_and_accepts_all_truncated_prefixes" {
+  let cases : Array[(Bytes, HeaderProbe)] = [
+    (make_test_bytes([0x50, 0x4B, 0x03, 0x04]), Supported(FormatHint::Zip)),
+    ("%PDF".to_bytes(), Supported(FormatHint::Pdf)),
+    (make_test_bytes([85, 110, 105, 116, 121, 70, 83, 0]), Supported(FormatHint::UnityFs)),
+    (make_test_bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Supported(FormatHint::Png)),
+    (make_test_bytes([0xFF, 0xD8, 0xFF]), Supported(FormatHint::Jpeg)),
+    (make_test_bytes([0x1F, 0x8B]), Supported(FormatHint::Gzip)),
+    ("BZh1".to_bytes(), Supported(FormatHint::Bzip2)),
+    ("BZh9".to_bytes(), Supported(FormatHint::Bzip2)),
+    ("CWS".to_bytes(), Supported(FormatHint::Swf)),
+    (make_test_bytes([0x89, 0x9B, 0x9A, 0xDE]), Supported(FormatHint::Umd)),
+    (make_test_bytes([0x78, 0x01]), Supported(FormatHint::Zlib)),
+    (make_test_bytes([0x78, 0x5E]), Supported(FormatHint::Zlib)),
+    (make_test_bytes([0x78, 0x9C]), Supported(FormatHint::Zlib)),
+    (make_test_bytes([0x78, 0xDA]), Supported(FormatHint::Zlib)),
+    ("ITSF".to_bytes(), Incompressible(FormatHint::Chm)),
+    ("AT&TFORM".to_bytes(), Incompressible(FormatHint::DjVu)),
+    (make_test_bytes([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07]), Incompressible(FormatHint::Rar)),
+    (make_test_bytes([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]), Incompressible(FormatHint::SevenZip)),
+    (make_test_bytes([0x28, 0xB5, 0x2F, 0xFD]), Incompressible(FormatHint::Zstd)),
+    (make_test_bytes([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0]), Incompressible(FormatHint::Xz)),
+    (make_test_bytes([0x04, 0x22, 0x4D, 0x18]), Incompressible(FormatHint::Lz4)),
+    (make_test_bytes([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80]), Incompressible(FormatHint::WebP)),
+    ("GIF87a".to_bytes(), Incompressible(FormatHint::Gif)),
+    ("GIF89a".to_bytes(), Incompressible(FormatHint::Gif)),
+    (make_test_bytes([0, 0, 0, 24, 102, 116, 121, 112]), Incompressible(FormatHint::IsoBmff)),
+    ("wOF2".to_bytes(), Incompressible(FormatHint::Woff2)),
+    ("OggS".to_bytes(), Incompressible(FormatHint::Ogg)),
+    ("fLaC".to_bytes(), Incompressible(FormatHint::Flac)),
+    (make_test_bytes([0x1A, 0x45, 0xDF, 0xA3]), Incompressible(FormatHint::Matroska)),
+  ]
+  for item in cases {
+    let (magic, expected) = item
+    debug_assert(probe_header(magic) == expected, "complete signature")
+    let mut end = 0
+    while end < magic.length() {
+      debug_assert(probe_header(magic.slice(0, end)) == HeaderProbe::Unknown, "truncated signature")
+      end += 1
+    }
+    let input = Bytes::new(256)
+    magic.blit_to(input, 0, 0, magic.length())
+    debug_assert(probe_header(input) == expected, "signature with trailing bytes")
+  }
+  for tag in ["TEXtREAd", "BOOKMOBI", "PNRdPPrs", "zTXTGPLm"] {
+    let header = Bytes::new(128)
+    tag.to_bytes().blit_to(header, 0, 60, 8)
+    let mut end = 0
+    while end < 68 {
+      debug_assert(probe_header(header.slice(0, end)) == HeaderProbe::Unknown, "truncated Palm type")
+      end += 1
+    }
+    debug_assert(probe_header(header.slice(0, 68)) == HeaderProbe::Supported(FormatHint::PalmDb), "Palm type offset")
+    debug_assert(probe_header(header) == HeaderProbe::Supported(FormatHint::PalmDb), "long Palm prefix")
+    let shifted = Bytes::new(128)
+    tag.to_bytes().blit_to(shifted, 0, 61, 8)
+    debug_assert(probe_header(shifted) == HeaderProbe::Unknown, "shifted Palm type")
+  }
+}
+
+test "probe_rejects_other_unity_riff_text_and_invalid_compression_headers" {
+  let inputs : Array[Bytes] = [
+    "hello world".to_bytes(),
+    "hCortex".to_bytes(),
+    "eHh4eA==".to_bytes(),
+    make_test_bytes([0x03, 0]),
+    "UnityWeb".to_bytes(),
+    "UnityRaw".to_bytes(),
+    "UnityArchive".to_bytes(),
+    "UnityFS!".to_bytes(),
+    make_test_bytes([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69]),
+    "ftyp".to_bytes(),
+    "BZh0".to_bytes(),
+    "BZh:".to_bytes(),
+    make_test_bytes([0x78, 0x00]),
+    make_test_bytes([0x78, 0x20]),
+    make_test_bytes([0x88, 0x1C]),
+  ]
+  for prefix in inputs {
+    debug_assert(probe_header(prefix) == HeaderProbe::Unknown, "unrecognized prefix")
+  }
+}
+
+test "probe_uses_jpeg_flag_and_keeps_png_eligible_without_webp" {
+  let defaults = EncodeConfig::default()
+  debug_assert(!defaults.fast_check && defaults.enable_jpeg && !defaults.enable_png_webp, "encode defaults")
+  let no_jpeg = EncodeConfig::{ ..defaults, enable_jpeg: false }
+  let jpeg = HeaderProbe::Supported(FormatHint::Jpeg)
+  let png = HeaderProbe::Supported(FormatHint::Png)
+  debug_assert(jpeg.should_preprocess(defaults), "JPEG enabled by default")
+  debug_assert(!jpeg.should_preprocess(no_jpeg), "JPEG disabled")
+  debug_assert(png.should_preprocess(no_jpeg), "PNG IDAT transform enabled without WebP")
+  debug_assert(!HeaderProbe::Incompressible(FormatHint::WebP).should_preprocess(defaults), "WebP stays literal")
+  debug_assert(!HeaderProbe::Unknown.should_preprocess(defaults), "unknown header")
+}

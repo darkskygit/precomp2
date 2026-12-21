@@ -1,0 +1,155 @@
+// The last probe field is the Palm Database type and creator at offset 60.
+let probe_bytes : Int = 68
+
+///| A format identified by its header bytes.
+#derive(Eq)
+pub enum FormatHint {
+  Zip
+  Pdf
+  UnityFs
+  Png
+  Jpeg
+  Gzip
+  Bzip2
+  Swf
+  Umd
+  PalmDb
+  Zlib
+  Chm
+  DjVu
+  Rar
+  SevenZip
+  Zstd
+  Xz
+  Lz4
+  WebP
+  Gif
+  IsoBmff
+  Woff2
+  Ogg
+  Flac
+  Matroska
+}
+
+///| Header classification for deciding whether to attempt preprocessing.
+#derive(Eq)
+pub enum HeaderProbe {
+  Supported(FormatHint)
+  Incompressible(FormatHint)
+  Unknown
+}
+
+///| Whether the header identifies a codec enabled by the configuration.
+///| PNG remains eligible for IDAT preprocessing with WebP conversion disabled.
+pub fn HeaderProbe::should_preprocess(self : HeaderProbe, config : EncodeConfig) -> Bool {
+  match self {
+    Supported(FormatHint::Jpeg) => config.enable_jpeg
+    Supported(_) => true
+    Incompressible(_) | Unknown => false
+  }
+}
+
+fn HeaderProbe::should_encode(self : HeaderProbe, config : EncodeConfig, depth : Int) -> Bool {
+  if config.fast_check && depth == 0 {
+    return self.should_preprocess(config)
+  }
+  self != HeaderProbe::Supported(FormatHint::Jpeg) || config.enable_jpeg
+}
+
+let umd_magic : UInt = 0xDE9A9B89U
+let chm_magic : ImmBytes = ImmBytes::from_string("ITSF")
+let djvu_magic : ImmBytes = ImmBytes::from_string("AT&TFORM")
+let rar_magic : ImmBytes = bytes_from_array([
+  (0x52).to_byte(), (0x61).to_byte(), (0x72).to_byte(), (0x21).to_byte(), (0x1A).to_byte(), (0x07).to_byte(),
+]).take_imm()
+let seven_zip_magic : ImmBytes = bytes_from_array([
+  (0x37).to_byte(), (0x7A).to_byte(), (0xBC).to_byte(), (0xAF).to_byte(), (0x27).to_byte(), (0x1C).to_byte(),
+]).take_imm()
+let xz_magic : ImmBytes = bytes_from_array([
+  (0xFD).to_byte(), (0x37).to_byte(), (0x7A).to_byte(), (0x58).to_byte(), (0x5A).to_byte(), (0).to_byte(),
+]).take_imm()
+let ftyp_magic : ImmBytes = ImmBytes::from_string("ftyp")
+let woff2_magic : ImmBytes = ImmBytes::from_string("wOF2")
+let ogg_magic : ImmBytes = ImmBytes::from_string("OggS")
+let flac_magic : ImmBytes = ImmBytes::from_string("fLaC")
+let palm_doc_type : ImmBytes = ImmBytes::from_string("TEXtREAd")
+let mobi_type : ImmBytes = ImmBytes::from_string("BOOKMOBI")
+let palm_reader_type : ImmBytes = ImmBytes::from_string("PNRdPPrs")
+let ztxt_type : ImmBytes = ImmBytes::from_string("zTXTGPLm")
+
+fn has_palm_db_type(prefix : Bytes) -> Bool {
+  bytes_starts_with_at(prefix, 60, palm_doc_type) ||
+  bytes_starts_with_at(prefix, 60, mobi_type) ||
+  bytes_starts_with_at(prefix, 60, palm_reader_type) ||
+  bytes_starts_with_at(prefix, 60, ztxt_type)
+}
+
+fn has_zlib_header(input : Bytes) -> Bool {
+  if input.length() < 2 {
+    return false
+  }
+  let cmf = input[0].to_int()
+  let flg = input[1].to_int()
+  (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (flg & 0x20) == 0 && ((cmf << 8) | flg) % 31 == 0
+}
+
+///| Classifies up to the first 68 bytes without decoding or copying the input.
+pub fn probe_header(prefix : Bytes) -> HeaderProbe {
+  let len = prefix.length()
+  let word = if len >= 4 { read_u32_le(prefix, 0) } else { 0U }
+  if bytes_starts_with(prefix, zip_local_magic) {
+    Supported(FormatHint::Zip)
+  } else if bytes_starts_with(prefix, pdf_magic) {
+    Supported(FormatHint::Pdf)
+  } else if word == umd_magic {
+    Supported(FormatHint::Umd)
+  } else if has_palm_db_type(prefix) {
+    // Palm Database titles can start with another format's signature.
+    Supported(FormatHint::PalmDb)
+  } else if bytes_starts_with(prefix, unityfs_magic) {
+    Supported(FormatHint::UnityFs)
+  } else if bytes_starts_with(prefix, png_signature) {
+    Supported(FormatHint::Png)
+  } else if len >= 3 && prefix[0].to_int() == 0xFF && prefix[1].to_int() == 0xD8 && prefix[2].to_int() == 0xFF {
+    Supported(FormatHint::Jpeg)
+  } else if len >= 2 && prefix[0].to_int() == 0x1F && prefix[1].to_int() == 0x8B {
+    Supported(FormatHint::Gzip)
+  } else if len >= 4 && bytes_starts_with(prefix, bzh_magic) && prefix[3].to_int() >= 0x31 && prefix[3].to_int() <= 0x39 {
+    Supported(FormatHint::Bzip2)
+  } else if bytes_starts_with(prefix, swf_cws_magic) {
+    Supported(FormatHint::Swf)
+  } else if bytes_starts_with(prefix, chm_magic) {
+    Incompressible(FormatHint::Chm)
+  } else if bytes_starts_with(prefix, djvu_magic) {
+    Incompressible(FormatHint::DjVu)
+  } else if bytes_starts_with(prefix, rar_magic) {
+    Incompressible(FormatHint::Rar)
+  } else if bytes_starts_with(prefix, seven_zip_magic) {
+    Incompressible(FormatHint::SevenZip)
+  } else if word == 0xFD2FB528U {
+    Incompressible(FormatHint::Zstd)
+  } else if bytes_starts_with(prefix, xz_magic) {
+    Incompressible(FormatHint::Xz)
+  } else if word == 0x184D2204U {
+    Incompressible(FormatHint::Lz4)
+  } else if bytes_starts_with(prefix, riff_magic) && bytes_starts_with_at(prefix, 8, webp_magic) {
+    Incompressible(FormatHint::WebP)
+  } else if bytes_starts_with(prefix, gif87a_magic) || bytes_starts_with(prefix, gif89a_magic) {
+    Incompressible(FormatHint::Gif)
+  } else if bytes_starts_with_at(prefix, 4, ftyp_magic) {
+    Incompressible(FormatHint::IsoBmff)
+  } else if bytes_starts_with(prefix, woff2_magic) {
+    Incompressible(FormatHint::Woff2)
+  } else if bytes_starts_with(prefix, ogg_magic) {
+    Incompressible(FormatHint::Ogg)
+  } else if bytes_starts_with(prefix, flac_magic) {
+    Incompressible(FormatHint::Flac)
+  } else if word == 0xA3DF451AU {
+    Incompressible(FormatHint::Matroska)
+  } else if has_zlib_header(prefix) && (len < 3 || (prefix[2].to_int() & 6) != 6) {
+    // The reserved DEFLATE block type rules out some printable zlib lookalikes.
+    Supported(FormatHint::Zlib)
+  } else {
+    Unknown
+  }
+}

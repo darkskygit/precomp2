@@ -5,7 +5,7 @@ import "precomp2"
 fn usage(world : World) -> Int {
   io_eprintln(
     world,
-    "usage:\n  precomp2-bench-pion encode <in> <out> [--png-webp] [--pdf-predictor] [--iters N]\n  precomp2-bench-pion decode <in> <out> [--recover] [--iters N]\n  precomp2-bench-pion display <in> <out> [--iters N]\n  precomp2-bench-pion lz4hc <v1_10_0_l12|v1_9_1_l12|r131_l16> <in> <out> [--iters N]",
+    "usage:\n  precomp2-bench-pion encode <in> <out> [--png-webp] [--pdf-predictor] [--fast-check] [--no-jpeg] [--iters N]\n  precomp2-bench-pion decode <in> <out> [--recover] [--iters N]\n  precomp2-bench-pion <encode-stream|decode-stream|encode-zstd|decode-zstd|zstd-encode|zstd-decode> <in> <out> [--work-bytes N] [--fast-check] [--no-jpeg]\n  precomp2-bench-pion display <in> <out> [--iters N]\n  precomp2-bench-pion lz4hc <v1_10_0_l12|v1_9_1_l12|r131_l16> <in> <out> [--iters N]",
   )
   2
 }
@@ -46,22 +46,16 @@ fn parse_iters(args : Array[String], start : Int) -> Option[Int] {
   Some(1)
 }
 
-fn make_encode_config(
-  enable_png_webp : Bool,
-  enable_pdf_predictor : Bool,
-) -> precomp2::EncodeConfig {
-  let d = precomp2::EncodeConfig::default()
-  precomp2::EncodeConfig::{
-    max_depth: d.max_depth,
-    max_expand_ratio: d.max_expand_ratio,
-    max_total_output: d.max_total_output,
-    enable_png_webp,
-    max_webp_pixels: d.max_webp_pixels,
-    enable_pdf_predictor,
-    enable_pdf_dct: d.enable_pdf_dct,
-    enable_pdf_ascii: d.enable_pdf_ascii,
-    enable_pdf_images: d.enable_pdf_images,
-    max_pdf_filters: d.max_pdf_filters,
+fn encode_flag(
+  config : precomp2::EncodeConfig,
+  flag : String,
+) -> Option[precomp2::EncodeConfig] {
+  match flag {
+    "--png-webp" => Some(precomp2::EncodeConfig::{ ..config, enable_png_webp: true })
+    "--pdf-predictor" => Some(precomp2::EncodeConfig::{ ..config, enable_pdf_predictor: true })
+    "--fast-check" => Some(precomp2::EncodeConfig::{ ..config, fast_check: true })
+    "--no-jpeg" => Some(precomp2::EncodeConfig::{ ..config, enable_jpeg: false })
+    _ => None
   }
 }
 
@@ -81,6 +75,25 @@ pub fn main(world : World) -> Int {
     return usage(world)
   }
   let cmd = args[1]
+  if cmd == "decode-one" {
+    let input = match fs_read_bytes(world, args[2]) {
+      Ok(bytes) => bytes
+      Err(err) => { io_eprintln(world, err); return 1 }
+    }
+    let decoded = decode_one_frame(input)
+    return match decoded {
+      Ok(bytes) => match fs_write_bytes(world, args[3], bytes) {
+        Ok(_) => 0
+        Err(err) => { io_eprintln(world, err); 1 }
+      }
+      Err(err) => { io_eprintln(world, err.to_string()); 1 }
+    }
+  }
+  if cmd == "encode-stream" || cmd == "decode-stream" ||
+  cmd == "encode-zstd" || cmd == "decode-zstd" ||
+  cmd == "zstd-encode" || cmd == "zstd-decode" {
+    return stream_main(world, cmd, args)
+  }
   if cmd == "encode" {
     let in_path = args[2]
     let out_path = args[3]
@@ -88,18 +101,15 @@ pub fn main(world : World) -> Int {
       Some(n) => n
       None => return usage(world)
     }
-    let mut enable_png_webp = false
-    let mut enable_pdf_predictor = false
+    let mut cfg = precomp2::EncodeConfig::default()
     let mut fi = 4
     while fi < args.length() {
-      if args[fi] == "--png-webp" {
-        enable_png_webp = true
-      } else if args[fi] == "--pdf-predictor" {
-        enable_pdf_predictor = true
+      match encode_flag(cfg, args[fi]) {
+        Some(next) => cfg = next
+        None => ()
       }
       fi += 1
     }
-    let cfg = make_encode_config(enable_png_webp, enable_pdf_predictor)
     let input = match fs_read_bytes(world, in_path) {
       Ok(b) => b
       Err(e) => {
@@ -290,5 +300,13 @@ pub fn main(world : World) -> Int {
     0
   } else {
     usage(world)
+  }
+}
+
+fn decode_one_frame(input : Bytes) -> Result[Bytes, precomp2::Error] {
+  let decoder = precomp2::Pcf2Decoder::new(input)?
+  match decoder.next_segment()? {
+    Some(segment) => precomp2::decode_one_segment(segment, precomp2::DecodeConfig::default())
+    None => Err(precomp2::Error::InvalidSegment("expected one segment"))
   }
 }

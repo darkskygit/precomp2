@@ -1,10 +1,14 @@
 ///| Pure-Pion reversible preprocessing library for compressed and container data.
 
-///| Configuration for `encode_bytes` and `encode_bytes_with_stats`.
+///| Configuration for buffered and streaming encoding.
 pub struct EncodeConfig {
   pub max_depth : Int
   pub max_expand_ratio : Double
   pub max_total_output : UInt64
+  ///| Require a supported header for top-level preprocessing.
+  pub fast_check : Bool
+  ///| Reencode JPEG images with Lepton. PDF DCT uses `enable_pdf_dct`.
+  pub enable_jpeg : Bool
   pub enable_png_webp : Bool
   pub max_webp_pixels : UInt64
   pub enable_pdf_predictor : Bool
@@ -20,6 +24,8 @@ pub fn EncodeConfig::default() -> EncodeConfig {
     max_depth: 4,
     max_expand_ratio: 16.0,
     max_total_output: 4294967296UL,
+    fast_check: false,
+    enable_jpeg: true,
     enable_png_webp: false,
     max_webp_pixels: 16777216UL,
     enable_pdf_predictor: false,
@@ -177,6 +183,26 @@ fn encode_segments(
   depth : Int,
   budget : EncodeBudget,
 ) -> Result[Array[Pcf2Segment], Error] {
+  let before = budget.total_output
+  let segments = encode_candidates(input, config, depth, budget)?
+  if frames_fit_decoder(segments) {
+    return Ok(segments)
+  }
+  budget.total_output = before
+  let literal : Array[Pcf2Segment] = []
+  append_literal_range(input, literal, 0, input.length())
+  Ok(literal)
+}
+
+fn encode_candidates(
+  input : Bytes,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+) -> Result[Array[Pcf2Segment], Error] {
+  if !probe_header(input).should_encode(config, depth) {
+    return Ok([Pcf2Segment::lit(input)])
+  }
   match encode_unityfs(input, config, budget) {
     Ok(Some(segs)) => return Ok(segs)
     Err(e) => return Err(e)
@@ -202,10 +228,12 @@ fn encode_segments(
     Err(e) => return Err(e)
     Ok(None) => ()
   }
-  match encode_jpg(input) {
-    Ok(Some(seg)) => return Ok([seg])
-    Err(e) => return Err(e)
-    Ok(None) => ()
+  if config.enable_jpeg {
+    match encode_jpg(input) {
+      Ok(Some(seg)) => return Ok([seg])
+      Err(e) => return Err(e)
+      Ok(None) => ()
+    }
   }
   match encode_base64(input, config, depth, budget) {
     Ok(Some(seg)) => return Ok([seg])
@@ -220,6 +248,11 @@ fn encode_segments(
   match encode_zip(input, config, depth, budget) {
     Ok(Some(segs)) => return Ok(segs)
     Err(e) => return Err(e)
+    Ok(None) => ()
+  }
+  match encode_ebook(input, config, depth, budget) {
+    Ok(Some(segments)) => return Ok(segments)
+    Err(err) => return Err(err)
     Ok(None) => ()
   }
   match encode_pdf(input, config, depth, budget) {

@@ -48,24 +48,86 @@ fn delimiter(b: u8) -> bool {
   whitespace(b) || b"()<>[]{}/%".contains(&b)
 }
 
+#[derive(Clone, Copy)]
+enum PdfInput<'a> {
+  Slice(&'a [u8]),
+  Window(usize, &'a dyn Fn(usize) -> Option<u8>),
+}
+
+impl PdfInput<'_> {
+  fn len(self) -> usize {
+    match self {
+      Self::Slice(bytes) => bytes.len(),
+      Self::Window(size, _) => size,
+    }
+  }
+
+  fn get(self, pos: usize) -> Option<u8> {
+    match self {
+      Self::Slice(bytes) => bytes.get(pos).copied(),
+      Self::Window(size, at) => {
+        if pos < size {
+          at(pos)
+        } else {
+          None
+        }
+      }
+    }
+  }
+
+  fn starts_at(self, pos: usize, word: &[u8]) -> bool {
+    if word.len() > self.len().saturating_sub(pos) {
+      return false;
+    }
+    match self {
+      Self::Slice(bytes) => bytes[pos..].starts_with(word),
+      Self::Window(_, _) => word.iter().enumerate().all(|(i, &b)| self.get(pos + i) == Some(b)),
+    }
+  }
+
+  fn find(self, word: &[u8], pos: usize) -> Option<usize> {
+    match self {
+      Self::Slice(bytes) => memchr::memmem::find(bytes.get(pos..)?, word).map(|i| pos + i),
+      Self::Window(_, _) => {
+        let last = self.len().checked_sub(word.len())?;
+        (pos..=last)
+          .take_while(|&i| self.get(i).is_some())
+          .find(|&i| self.starts_at(i, word))
+      }
+    }
+  }
+}
+
+const PDF_METADATA_BYTES: usize = 8 * 1024 * 1024;
+const PDF_METADATA_RECORDS: usize = 16_384;
+
 struct Parser<'a> {
-  data: &'a [u8],
+  data: PdfInput<'a>,
   pos: usize,
   /// Literal strings known to run to the end of data, indexed from the first
   /// position covered; see [`unclosed_strings`].
   unclosed: Option<(usize, Vec<bool>)>,
   /// Earliest start of a hex string with no `>` after it.
   unclosed_hex: Option<usize>,
+  window_eof: bool,
+  metadata_remaining: Option<usize>,
 }
 
 impl<'a> Parser<'a> {
-  fn new(data: &'a [u8], pos: usize) -> Self {
+  fn new(data: PdfInput<'a>, pos: usize) -> Self {
     Parser {
       data,
       pos,
       unclosed: None,
       unclosed_hex: None,
+      window_eof: false,
+      metadata_remaining: Some(PDF_METADATA_BYTES),
     }
+  }
+
+  fn reserve_metadata(&mut self, bytes: usize) -> Option<()> {
+    self.metadata_remaining = self.metadata_remaining.and_then(|n| n.checked_sub(bytes));
+    self.metadata_remaining.map(|_| ())
   }
 
   /// Skips a literal string opened at `self.pos`; `None` when it never
@@ -82,9 +144,13 @@ impl<'a> Parser<'a> {
     self.pos += 1;
     let mut nesting = 1usize;
     while nesting > 0 {
-      let Some(&b) = self.data.get(self.pos) else {
-        if self.unclosed.as_ref().is_none_or(|(from, _)| start < *from) {
-          self.unclosed = Some((start, unclosed_strings(self.data, start)));
+      let Some(b) = self.data.get(self.pos) else {
+        match self.data {
+          PdfInput::Slice(bytes) if self.unclosed.as_ref().is_none_or(|(from, _)| start < *from) => {
+            self.unclosed = Some((start, unclosed_strings(bytes, start)));
+          }
+          PdfInput::Window(_, _) => self.window_eof = true,
+          _ => (),
         }
         return None;
       };
@@ -106,13 +172,16 @@ impl<'a> Parser<'a> {
     if self.unclosed_hex.is_some_and(|from| self.pos >= from) {
       return None;
     }
-    match memchr::memchr(b'>', &self.data[self.pos..]) {
+    match self.data.find(b">", self.pos) {
       Some(offset) => {
-        self.pos += offset + 1;
+        self.pos = offset + 1;
         Some(())
       }
       None => {
         self.unclosed_hex = Some(self.pos);
+        if matches!(self.data, PdfInput::Window(_, _)) {
+          self.window_eof = true;
+        }
         None
       }
     }
@@ -120,10 +189,10 @@ impl<'a> Parser<'a> {
 
   fn skip(&mut self) {
     loop {
-      while self.data.get(self.pos).is_some_and(|b| whitespace(*b)) {
+      while self.data.get(self.pos).is_some_and(whitespace) {
         self.pos += 1;
       }
-      if self.data.get(self.pos) != Some(&b'%') {
+      if self.data.get(self.pos) != Some(b'%') {
         break;
       }
       while self.data.get(self.pos).is_some_and(|b| !matches!(b, b'\n' | b'\r')) {
@@ -137,7 +206,7 @@ impl<'a> Parser<'a> {
     let Some(end) = self.pos.checked_add(word.len()) else {
       return false;
     };
-    if self.data.get(self.pos..end) == Some(word) && self.data.get(end).is_none_or(|b| delimiter(*b)) {
+    if self.data.starts_at(self.pos, word) && self.data.get(end).is_none_or(delimiter) {
       self.pos = end;
       true
     } else {
@@ -148,35 +217,40 @@ impl<'a> Parser<'a> {
   fn number(&mut self) -> Option<u64> {
     self.skip();
     let start = self.pos;
-    while self.data.get(self.pos).is_some_and(u8::is_ascii_digit) {
+    let mut value = Some(0u64);
+    while let Some(b) = self.data.get(self.pos).filter(u8::is_ascii_digit) {
+      value = value
+        .and_then(|n| n.checked_mul(10))
+        .and_then(|n| n.checked_add(u64::from(b - b'0')));
       self.pos += 1;
     }
-    if start == self.pos || self.data.get(self.pos).is_some_and(|b| !delimiter(*b)) {
+    if start == self.pos || self.data.get(self.pos).is_some_and(|b| !delimiter(b)) {
       return None;
     }
-    std::str::from_utf8(&self.data[start..self.pos]).ok()?.parse().ok()
+    value
   }
 
   fn value(&mut self, depth: u32) -> Option<Value> {
     if depth > 32 {
       return None;
     }
+    self.reserve_metadata(64)?;
     self.skip();
-    let b = *self.data.get(self.pos)?;
+    let b = self.data.get(self.pos)?;
     match b {
       b'/' => {
         self.pos += 1;
         let mut name = Vec::new();
-        while let Some(&b) = self.data.get(self.pos) {
+        while let Some(b) = self.data.get(self.pos) {
           if delimiter(b) {
             break;
           }
+          self.reserve_metadata(1)?;
           if b == b'#' {
-            let h_start = self.pos.checked_add(1)?;
-            let h_end = self.pos.checked_add(3)?;
-            let h = self.data.get(h_start..h_end)?;
-            name.push(u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?);
-            self.pos = h_end;
+            let hi = (self.data.get(self.pos.checked_add(1)?)? as char).to_digit(16)?;
+            let lo = (self.data.get(self.pos.checked_add(2)?)? as char).to_digit(16)?;
+            name.push(((hi << 4) | lo) as u8);
+            self.pos += 3;
           } else {
             name.push(b);
             self.pos += 1;
@@ -189,7 +263,7 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         loop {
           self.skip();
-          if self.data.get(self.pos) == Some(&b']') {
+          if self.data.get(self.pos) == Some(b']') {
             self.pos += 1;
             break;
           }
@@ -197,12 +271,12 @@ impl<'a> Parser<'a> {
         }
         Some(Value::Array(items))
       }
-      b'<' if self.pos.checked_add(1).and_then(|p| self.data.get(p)) == Some(&b'<') => {
+      b'<' if self.pos.checked_add(1).and_then(|p| self.data.get(p)) == Some(b'<') => {
         self.pos += 2;
         let mut items = BTreeMap::new();
         loop {
           self.skip();
-          if self.pos.checked_add(2).and_then(|end| self.data.get(self.pos..end)) == Some(b">>") {
+          if self.data.starts_at(self.pos, b">>") {
             self.pos += 2;
             break;
           }
@@ -227,7 +301,7 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let Some(n) = self.number() else {
           self.pos = start;
-          while self.data.get(self.pos).is_some_and(|b| !delimiter(*b)) {
+          while self.data.get(self.pos).is_some_and(|b| !delimiter(b)) {
             self.pos += 1;
           }
           return Some(Value::Other);
@@ -252,7 +326,7 @@ impl<'a> Parser<'a> {
           return Some(Value::Null);
         }
         let start = self.pos;
-        while self.data.get(self.pos).is_some_and(|b| !delimiter(*b)) {
+        while self.data.get(self.pos).is_some_and(|b| !delimiter(b)) {
           self.pos += 1;
         }
         if start == self.pos {
@@ -301,7 +375,7 @@ fn unclosed_strings(data: &[u8], from: usize) -> Vec<bool> {
   unclosed
 }
 
-fn stream_end(data: &[u8], end: usize) -> Option<usize> {
+fn stream_end(data: PdfInput<'_>, end: usize) -> Option<usize> {
   let mut parser = Parser::new(data, end);
   if parser.word(b"endstream") && parser.word(b"endobj") {
     Some(parser.pos)
@@ -310,17 +384,16 @@ fn stream_end(data: &[u8], end: usize) -> Option<usize> {
   }
 }
 
-fn unresolved_end(data: &[u8], start: usize) -> Option<usize> {
+fn unresolved_end(data: PdfInput<'_>, start: usize) -> Option<usize> {
   let mut pos = start;
-  while let Some(offset) = memchr::memmem::find(&data[pos..], b"endstream") {
-    pos += offset;
-    if pos > start
-      && whitespace(data[pos - 1])
-      && let Some(end) = stream_end(data, pos)
+  while let Some(found) = data.find(b"endstream", pos) {
+    if found > start
+      && data.get(found - 1).is_some_and(whitespace)
+      && let Some(end) = stream_end(data, found)
     {
       return Some(end);
     }
-    pos += 9;
+    pos = found + 9;
   }
   None
 }
@@ -329,10 +402,18 @@ fn unresolved_end(data: &[u8], start: usize) -> Option<usize> {
 // nonoverlapping ranges whose direct/resolved Length agrees with endstream;
 // ambiguous references and inline images remain in the caller's literal spans.
 pub(super) fn streams(data: &[u8]) -> Vec<Stream> {
+  scan_streams(PdfInput::Slice(data))
+}
+
+pub(super) fn streams_from_reader(size: usize, read: &dyn Fn(usize) -> Option<u8>) -> Vec<Stream> {
+  scan_streams(PdfInput::Window(size, read))
+}
+
+fn scan_streams(data: PdfInput<'_>) -> Vec<Stream> {
   let mut parser = Parser::new(data, 0);
   let mut objects = BTreeMap::new();
   let mut pending = Vec::new();
-  while parser.pos < data.len() {
+  while !parser.window_eof && parser.metadata_remaining.is_some() && data.get(parser.pos).is_some() {
     parser.skip();
     let start = parser.pos;
     let header = (|| {
@@ -342,8 +423,12 @@ pub(super) fn streams(data: &[u8]) -> Vec<Stream> {
     })();
     let Some(id) = header else {
       parser.pos = start;
+      let budget_before = parser.metadata_remaining;
       if parser.value(0).is_none() {
         parser.pos = start.saturating_add(1);
+      }
+      if parser.metadata_remaining.is_some() {
+        parser.metadata_remaining = budget_before;
       }
       continue;
     };
@@ -351,11 +436,16 @@ pub(super) fn streams(data: &[u8]) -> Vec<Stream> {
       parser.pos = start + 1;
       continue;
     };
+    if objects.len() + pending.len() >= PDF_METADATA_RECORDS || parser.reserve_metadata(128).is_none() {
+      return Vec::new();
+    }
     if matches!(value, Value::Dict(_)) && parser.word(b"stream") {
-      let start = match data.get(parser.pos..) {
-        Some(rest) if rest.starts_with(b"\r\n") => parser.pos + 2,
-        Some(rest) if rest.starts_with(b"\n") || rest.starts_with(b"\r") => parser.pos + 1,
-        _ => break,
+      let start = if data.starts_at(parser.pos, b"\r\n") {
+        parser.pos + 2
+      } else if matches!(data.get(parser.pos), Some(b'\n' | b'\r')) {
+        parser.pos + 1
+      } else {
+        break;
       };
       let length = value.get(b"Length").and_then(Value::int).and_then(|n| usize::try_from(n).ok());
       let end = length.and_then(|n| start.checked_add(n)).filter(|end| *end <= data.len());
@@ -370,6 +460,9 @@ pub(super) fn streams(data: &[u8]) -> Vec<Stream> {
       objects.entry(id).and_modify(|value| *value = Value::Other).or_insert(value);
     }
   }
+  if parser.metadata_remaining.is_none() {
+    return Vec::new();
+  }
   let mut result = Vec::new();
   let mut previous_end = 0;
   for (start, dict) in pending {
@@ -380,7 +473,12 @@ pub(super) fn streams(data: &[u8]) -> Vec<Stream> {
     if end > data.len() || start < previous_end || stream_end(data, end).is_none() {
       continue;
     }
-    let dict = resolve_dict(dict, &objects);
+    let Some(dict) = resolve_dict(dict, &objects, &mut parser) else {
+      return Vec::new();
+    };
+    if parser.reserve_metadata(64).is_none() {
+      return Vec::new();
+    }
     result.push(Stream { range: start..end, dict });
     previous_end = end;
   }
@@ -397,7 +495,27 @@ fn resolve<'a>(value: &'a Value, objects: &'a BTreeMap<(u64, u64), Value>, depth
   }
 }
 
-fn resolve_dict(mut dict: Value, objects: &BTreeMap<(u64, u64), Value>) -> Value {
+fn reserve_value(value: &Value, parser: &mut Parser<'_>) -> Option<()> {
+  parser.reserve_metadata(64)?;
+  match value {
+    Value::Name(name) => parser.reserve_metadata(name.len())?,
+    Value::Array(items) => {
+      for item in items {
+        reserve_value(item, parser)?;
+      }
+    }
+    Value::Dict(items) => {
+      for (key, value) in items {
+        parser.reserve_metadata(64 + key.len())?;
+        reserve_value(value, parser)?;
+      }
+    }
+    _ => (),
+  }
+  Some(())
+}
+
+fn resolve_dict(mut dict: Value, objects: &BTreeMap<(u64, u64), Value>, parser: &mut Parser<'_>) -> Option<Value> {
   if let Value::Dict(items) = &mut dict {
     for key in [
       b"Filter".as_slice(),
@@ -407,21 +525,23 @@ fn resolve_dict(mut dict: Value, objects: &BTreeMap<(u64, u64), Value>) -> Value
       b"BitsPerComponent",
       b"ColorSpace",
     ] {
-      if let Some(value) = items.get_mut(key)
+      if let Some(value @ Value::Ref(_, _)) = items.get_mut(key)
         && let Some(resolved) = resolve(value, objects, 0)
       {
+        reserve_value(resolved, parser)?;
         *value = resolved.clone();
       }
     }
     if let Some(Value::Array(params)) = items.get_mut(b"DecodeParms".as_slice()) {
-      for value in params {
+      for value in params.iter_mut().filter(|value| matches!(value, Value::Ref(_, _))) {
         if let Some(resolved) = resolve(value, objects, 0) {
+          reserve_value(resolved, parser)?;
           *value = resolved.clone();
         }
       }
     }
   }
-  dict
+  Some(dict)
 }
 
 #[cfg(test)]
@@ -536,5 +656,29 @@ mod tests {
     };
     assert!(matches!(params[0], Value::Null));
     assert_eq!(params[1].get(b"Predictor").and_then(Value::int), Some(15));
+  }
+
+  #[test]
+  fn decode_parms_charges_only_indirect_values_at_metadata_limit() {
+    for over in [0, 1] {
+      let name = vec![b'x'; PDF_METADATA_BYTES - 64 + over];
+      let objects = BTreeMap::from([((2, 0), Value::Name(name))]);
+      let dict = Value::Dict(BTreeMap::from([(
+        b"DecodeParms".to_vec(),
+        Value::Array(vec![Value::Null, Value::Dict(BTreeMap::new()), Value::Ref(2, 0)]),
+      )]));
+      let mut parser = Parser::new(PdfInput::Slice(b""), 0);
+      let resolved = resolve_dict(dict, &objects, &mut parser);
+      if over == 0 {
+        let Some(Value::Array(params)) = resolved.as_ref().and_then(|value| value.get(b"DecodeParms")) else {
+          panic!("DecodeParms at the byte limit should resolve");
+        };
+        assert!(matches!(params.as_slice(), [Value::Null, Value::Dict(_), Value::Name(_)]));
+        assert_eq!(parser.metadata_remaining, Some(0));
+      } else {
+        assert!(resolved.is_none());
+        assert_eq!(parser.metadata_remaining, None);
+      }
+    }
   }
 }

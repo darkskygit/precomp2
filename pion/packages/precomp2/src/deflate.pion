@@ -16,6 +16,16 @@ fn encode_deflate(
   depth : Int,
   budget : EncodeBudget,
 ) -> Result[Option[Pcf2Segment], Error] {
+  encode_deflate_checked(input, config, depth, budget, None)
+}
+
+fn encode_deflate_checked(
+  input : Bytes,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+  expected : Option[(Int64, UInt)],
+) -> Result[Option[Pcf2Segment], Error] {
   if input.length() == 0 {
     return Ok(None)
   }
@@ -32,6 +42,13 @@ fn encode_deflate(
   if deflate_len != input.length().to_int64().to_uint64() ||
   plain.length().to_int64().to_uint64() > rem {
     return Ok(None)
+  }
+  match expected {
+    Some((len, expected_crc)) =>
+    if plain.length().to_int64() != len || crc32(plain) != expected_crc {
+      return Ok(None)
+    }
+    None => ()
   }
   let (payload_kind, payload) = match
   choose_payload(plain, input.length(), config, depth, budget) {
@@ -58,16 +75,7 @@ fn encode_zlib(
   budget : EncodeBudget,
 ) -> Result[Option[Pcf2Segment], Error] {
   let ilen = input.length()
-  if ilen < 6 {
-    return Ok(None)
-  }
-  let cmf = input[0].to_int()
-  let flg = input[1].to_int()
-  if (cmf & 0x0F) != 8 || (cmf >> 4) > 7 {
-    return Ok(None)
-  }
-  let check = (cmf << 8) | flg
-  if check % 31 != 0 || (flg & 0x20) != 0 {
+  if ilen < 6 || !has_zlib_header(input) {
     return Ok(None)
   }
   let deflate = bytes_slice(input, 2, ilen - 4)

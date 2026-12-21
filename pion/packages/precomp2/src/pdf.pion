@@ -106,30 +106,14 @@ fn encode_pdf_with_stats(
     si += 1
     stats.streams += 1
     let bytes = bytes_slice(input, stream.start, stream.end)
-    let before = budget.total_output
-    let encoded = pdf_encode_stream(bytes, stream.dict, config, depth, budget)
-    let seg_opt = match encoded {
-      Ok(Some(segment)) => {
-        let dec_cfg = DecodeConfig::{
-          max_depth: config.max_depth,
-          max_total_output: config.max_total_output,
-          recover: false,
-        }
-        match decode_pdf_stream(segment, dec_cfg, depth, DecodeBudget::new()) {
-          Ok(restored) => if bytes_eq(restored, bytes) { Some(segment) } else { None }
-          Err(_) => None
-        }
-      }
-      _ => None
-    }
+    let seg_opt = pdf_transform_checked(bytes, stream.dict, config, depth, budget)
     match seg_opt {
       None => {
-        budget.total_output = before
         stats.fallback += 1
       }
       Some(segment) => {
         if cursor < stream.start {
-          result.push(Pcf2Segment::lit(bytes_slice(input, cursor, stream.start)))
+          append_literal_range(input, result, cursor, stream.start)
         }
         match pdf_count_steps(segment, stats) {
           Err(e) => return Err(e)
@@ -142,9 +126,35 @@ fn encode_pdf_with_stats(
     }
   }
   if cursor < input.length() {
-    result.push(Pcf2Segment::lit(bytes_slice(input, cursor, input.length())))
+    append_literal_range(input, result, cursor, input.length())
   }
   Ok(Some(result))
+}
+
+fn pdf_transform_checked(
+  bytes : Bytes,
+  dict : PdfValue,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+) -> Option[Pcf2Segment] {
+  let before = budget.total_output
+  match pdf_encode_stream(bytes, dict, config, depth, budget) {
+    Ok(Some(segment)) if fits_decoder_frame(segment) => {
+      let decoder = DecodeConfig::{
+        max_depth: config.max_depth,
+        max_total_output: config.max_total_output,
+        recover: false,
+      }
+      match decode_pdf_stream(segment, decoder, depth, DecodeBudget::new()) {
+        Ok(restored) => if bytes_eq(restored, bytes) { return Some(segment) }
+        Err(_) => ()
+      }
+    }
+    _ => ()
+  }
+  budget.total_output = before
+  None
 }
 
 fn pdf_filters(dict : PdfValue) -> Result[Array[(Bytes, PdfValue)], Error] {

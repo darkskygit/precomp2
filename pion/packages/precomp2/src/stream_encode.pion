@@ -1,0 +1,144 @@
+///| Random-access source to forward-only PCF2 sink encoding.
+
+///| Default maximum input or expanded payload selected for a single transform.
+pub let default_segment_work_bytes : Int = 16777216
+
+let max_contiguous_bytes : Int = 2147483631
+
+fn read_from_bytes(input : Bytes, offset : Int64, len : Int) -> Result[Bytes, Error] {
+  if offset < 0L || len < 0 || offset > input.length().to_int64() - len.to_int64() {
+    return Err(Error::Other("source range out of bounds"))
+  }
+  let start = offset.to_int()
+  Ok(input.slice(start, start + len))
+}
+
+fn append_literal_range(input : Bytes, segments : Array[Pcf2Segment], start : Int, end : Int) -> Unit {
+  let mut pos = start
+  while pos < end {
+    let remaining = end - pos
+    let len = if remaining < stream_chunk_size { remaining } else { stream_chunk_size }
+    segments.push(Pcf2Segment::lit(input.slice(pos, pos + len)))
+    pos += len
+  }
+}
+
+fn read_source_exact(
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  offset : Int64,
+  len : Int,
+) -> Result[Bytes, Error] {
+  if offset < 0L || len < 0 || offset > 9223372036854775807L - len.to_int64() {
+    return Err(Error::LengthOverflow)
+  }
+  let mut at = offset
+  stream_read_exact(fn(want : Int) -> Result[Bytes, Error] {
+    let data = read_at(at, want)?
+    if data.length() <= want {
+      at += data.length().to_int64()
+    }
+    Ok(data)
+  }, len)
+}
+
+fn emit_literal_range(
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  emit : (Pcf2Segment) -> Result[Unit, Error],
+  start : Int64,
+  end : Int64,
+  chunk_size : Int,
+) -> Result[Unit, Error] {
+  let mut pos = start
+  while pos < end {
+    let remaining = end - pos
+    let len = if remaining < chunk_size.to_int64() { remaining.to_int() } else { chunk_size }
+    emit(Pcf2Segment::lit(read_source_exact(read_at, pos, len)?))?
+    pos += len.to_int64()
+  }
+  Ok(())
+}
+
+///| Encode with the default 16 MiB per-segment transform limit.
+pub fn encode_to_sink(
+  total_size : Int64,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  sink : (Bytes) -> Result[Unit, Error],
+  config : EncodeConfig,
+) -> Result[Unit, Error] {
+  encode_to_sink_with_limit(total_size, read_at, sink, config, default_segment_work_bytes)
+}
+
+///| Encode a source of known length into a forward-only sink. The source may
+///| return short reads. ZIP needs random access to its directory. The sink
+///| consumes each buffer before returning, and can forward it to an outer codec.
+///| Transforms exceeding the per-segment limit leave their input literal.
+pub fn encode_to_sink_with_limit(
+  total_size : Int64,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  sink : (Bytes) -> Result[Unit, Error],
+  config : EncodeConfig,
+  max_segment_bytes : Int,
+) -> Result[Unit, Error] {
+  if total_size < 0L || max_segment_bytes < 0 || max_segment_bytes > max_contiguous_bytes {
+    return Err(Error::LengthOverflow)
+  }
+  sink(Pcf2Header::new(total_size.to_uint64()).encode()?)?
+  let emit = fn(segment : Pcf2Segment) -> Result[Unit, Error] {
+    segment.validate()?
+    let frame : Array[Byte] = []
+    encode_segment_prefix(segment, frame)
+    sink(bytes_from_array(frame))?
+    if segment.meta.length() != 0 {
+      sink(segment.meta)?
+    }
+    if segment.data.length() != 0 {
+      sink(segment.data)?
+    }
+    Ok(())
+  }
+  let budget = EncodeBudget::new()
+  if total_size == 0L {
+    return Ok(())
+  }
+  let prefix_len = if total_size < probe_bytes.to_int64() { total_size.to_int() } else { probe_bytes }
+  let probe = probe_header(read_source_exact(read_at, 0L, prefix_len)?)
+  if !probe.should_encode(config, 0) {
+    return emit_literal_range(read_at, emit, 0L, total_size, stream_chunk_size)
+  }
+  let handled = match probe {
+    Supported(FormatHint::Zip) =>
+    visit_zip(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)?
+    Supported(FormatHint::Pdf) => return visit_pdf(total_size, read_at, emit, config, budget, max_segment_bytes)
+    Supported(FormatHint::Umd) | Supported(FormatHint::PalmDb) => {
+      visit_ebook(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)?
+    }
+    _ => false
+  }
+  if handled {
+    return Ok(())
+  }
+  if total_size > max_segment_bytes.to_int64() {
+    return emit_literal_range(read_at, emit, 0L, total_size, stream_chunk_size)
+  }
+  let input = read_source_exact(read_at, 0L, total_size.to_int())?
+  let cap = max_segment_bytes.to_int64().to_uint64()
+  let limited = EncodeConfig::{
+    ..config,
+    max_total_output: if config.max_total_output < cap { config.max_total_output } else { cap },
+  }
+  let segments = encode_segments(input, limited, 0, budget)?
+  for segment in segments {
+    if segment.kind == SegmentKind::Lit.to_u8() && segment.data.length() > stream_chunk_size {
+      let mut start = 0
+      while start < segment.data.length() {
+        let remaining = segment.data.length() - start
+        let len = if remaining < stream_chunk_size { remaining } else { stream_chunk_size }
+        emit(Pcf2Segment::lit(segment.data.slice(start, start + len)))?
+        start += len
+      }
+    } else {
+      emit(segment)?
+    }
+  }
+  Ok(())
+}

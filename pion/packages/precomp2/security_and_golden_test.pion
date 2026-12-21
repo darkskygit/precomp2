@@ -740,16 +740,10 @@ test "adversarial_short_inputs_and_bomb_budgets" {
   let tight_dec = DecodeConfig::{ max_depth: 4, max_total_output: 1048576UL, recover: false }
   let tight_rec = DecodeConfig::{ max_depth: 4, max_total_output: 1048576UL, recover: true }
   let tight_enc = EncodeConfig::{
-    max_depth: 4,
-    max_expand_ratio: 16.0,
+    ..EncodeConfig::default(),
     max_total_output: 1048576UL,
     enable_png_webp: true,
-    max_webp_pixels: 16777216UL,
     enable_pdf_predictor: true,
-    enable_pdf_dct: true,
-    enable_pdf_ascii: true,
-    enable_pdf_images: true,
-    max_pdf_filters: 16,
   }
 
   // 1. Exact 6-byte malformed input from AFFiNE/T3 + truncated gzip header.
@@ -889,18 +883,10 @@ test "max_webp_pixels_and_per_segment_data_budget" {
   let mut ci = 0
   while ci < caps.length() {
     let (cap, expected_kind) = caps[ci]
-    let d = EncodeConfig::default()
     let cfg = EncodeConfig::{
-      max_depth: d.max_depth,
-      max_expand_ratio: d.max_expand_ratio,
-      max_total_output: d.max_total_output,
+      ..EncodeConfig::default(),
       enable_png_webp: true,
       max_webp_pixels: cap,
-      enable_pdf_predictor: d.enable_pdf_predictor,
-      enable_pdf_dct: d.enable_pdf_dct,
-      enable_pdf_ascii: d.enable_pdf_ascii,
-      enable_pdf_images: d.enable_pdf_images,
-      max_pdf_filters: d.max_pdf_filters,
     }
     let enc = match encode_bytes(png, cfg) {
       Ok(b) => b
@@ -949,18 +935,9 @@ test "max_webp_pixels_and_per_segment_data_budget" {
   let mut pci = 0
   while pci < pdf_caps.length() {
     let (cap, expected_imgs) = pdf_caps[pci]
-    let d = EncodeConfig::default()
     let cfg = EncodeConfig::{
-      max_depth: d.max_depth,
-      max_expand_ratio: d.max_expand_ratio,
-      max_total_output: d.max_total_output,
-      enable_png_webp: d.enable_png_webp,
+      ..EncodeConfig::default(),
       max_webp_pixels: cap,
-      enable_pdf_predictor: d.enable_pdf_predictor,
-      enable_pdf_dct: d.enable_pdf_dct,
-      enable_pdf_ascii: d.enable_pdf_ascii,
-      enable_pdf_images: true,
-      max_pdf_filters: d.max_pdf_filters,
     }
     let (enc, stats) = match encode_bytes_with_stats(pdf, cfg) {
       Ok(v) => v

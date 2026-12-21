@@ -5,7 +5,7 @@ These rules apply to the whole repository. Keep them true whenever a change alte
 ## Repository layout
 
 - `rust/`: reference Rust implementation of `precomp2` (Cargo workspace member of root `Cargo.toml`), including `tests/lz4-reference`, `examples/`, `fuzz/`, and `tools/lz4-matrix/`.
-- `pion/`: pure-Pion workspace implementing `packages/precomp2`. Reuse official `AFK-surf/pion-packages` libraries (`base64`, `bzip2`, `flate`, `lepton`, `preflate`, `webp`) instead of duplicating generic codecs in-repo.
+- `pion/`: pure-Pion workspace implementing `packages/precomp2`. Reuse official `AFK-surf/pion-packages` libraries (`base64`, `bzip2`, `flate`, `lepton`, `preflate`, `slices`, `webp`, `zip`) instead of duplicating generic codecs in-repo.
 - `fixtures/`: binary test fixtures shared by both Rust and Pion test suites.
 - `benchmarks/`: head-to-head Rust (`--release`) vs Pion (`--release`) benchmark suite with interleaved rounds and mandatory output SHA-256 verification.
 

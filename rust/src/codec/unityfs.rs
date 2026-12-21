@@ -18,7 +18,7 @@ use crate::{
   pcf2::{Pcf2Segment, SegmentKind},
 };
 
-const MAGIC: &[u8; 8] = b"UnityFS\0";
+pub(super) const UNITYFS_MAGIC: &[u8; 8] = b"UnityFS\0";
 const COMPRESSION_MASK: u32 = 0x3f;
 const BLOCKS_INFO_AT_END: u32 = 0x80;
 const BLOCK_INFO_NEED_PADDING: u32 = 0x200;
@@ -95,7 +95,7 @@ fn decompress(compressed: &[u8], size: usize) -> Option<Vec<u8>> {
 /// than `max_info` bytes; the caller then keeps the file as plain segments.
 fn parse_layout(input: &[u8], max_info: u64) -> Option<Layout> {
   let mut header = Reader { buf: input, pos: 0 };
-  if header.take::<8>()? != *MAGIC {
+  if header.take::<8>()? != *UNITYFS_MAGIC {
     return None;
   }
   let archive_version = header.u32()?;

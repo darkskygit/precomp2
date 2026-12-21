@@ -1,0 +1,130 @@
+///| Byte-preserving UMD block and Palm Database record preprocessing.
+
+fn encode_ebook(
+  input : Bytes,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+) -> Result[Option[Array[Pcf2Segment]], Error] {
+  let segments : Array[Pcf2Segment] = []
+  let read_at = fn(offset : Int64, len : Int) -> Result[Bytes, Error] {
+    read_from_bytes(input, offset, len)
+  }
+  let emit = fn(segment : Pcf2Segment) -> Result[Unit, Error] {
+    segments.push(segment)
+    Ok(())
+  }
+  let matched = visit_ebook(
+    input.length().to_int64(), read_at, emit, config, depth, budget, max_contiguous_bytes, stream_chunk_size,
+  )?
+  if matched { Ok(Some(segments)) } else { Ok(None) }
+}
+
+// Replace only recognized, fully bounded payloads. Record headers, padding,
+// unsupported records and gaps are emitted unchanged.
+fn visit_ebook(
+  total : Int64,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  emit : (Pcf2Segment) -> Result[Unit, Error],
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+  max_segment : Int,
+  literal_chunk : Int,
+) -> Result[Bool, Error] {
+  if total < 4L {
+    return Ok(false)
+  }
+  let header = read_source_exact(read_at, 0L, if total >= 78L { 78 } else { 4 })?
+  let umd = read_u32_le(header, 0) == umd_magic
+  if !umd && (header.length() < 78 || !has_palm_db_type(header)) {
+    return Ok(false)
+  }
+  let mut cursor = 0L
+  let transform = fn(start : Int64, end : Int64) -> Result[Unit, Error] {
+    let len = end - start
+    if len < 4L || len > max_segment.to_int64() {
+      return Ok(())
+    }
+    let prefix = read_source_exact(read_at, start, 4)?
+    let zlib = has_zlib_header(prefix)
+    let image = (config.enable_jpeg && prefix[0] == (0xFF).to_byte() && prefix[1] == (0xD8).to_byte()) ||
+    read_u32_le(prefix, 0) == 0x474E5089U
+    if !zlib && !image {
+      return Ok(())
+    }
+    let payload = read_source_exact(read_at, start, len.to_int())?
+    let entry_budget = EncodeBudget::new()
+    let rem = budget.remaining(config)
+    let cap = max_segment.to_int64().to_uint64()
+    let limited = EncodeConfig::{ ..config, max_total_output: if rem < cap { rem } else { cap } }
+    let encoded = if image {
+      encode_embedded_image(payload, limited, depth, entry_budget)
+    } else {
+      match encode_zlib(payload, limited, depth, entry_budget) {
+        Ok(Some(segment)) => Ok(Some([segment]))
+        Ok(None) => Ok(None)
+        Err(err) => Err(err)
+      }
+    }
+    match encoded {
+      Ok(Some(segments)) if frames_fit_decoder(segments) => {
+        emit_literal_range(read_at, emit, cursor, start, literal_chunk)?
+        for segment in segments {
+          emit(segment)?
+        }
+        budget.total_output += entry_budget.total_output
+        cursor = end
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+  if umd {
+    let mut pos = 4L
+    while pos <= total - 5L {
+      let h = read_source_exact(read_at, pos, if pos <= total - 9L { 9 } else { 5 })?
+      if h[0].to_int() == 35 {
+        let len = h[4].to_int().to_int64()
+        if len < 5L || len > total - pos {
+          break
+        }
+        pos += len
+      } else if h[0].to_int() == 36 && h.length() == 9 {
+        let len = read_u32_le(h, 5).to_int64()
+        if len < 9L || len > total - pos {
+          break
+        }
+        transform(pos + 9L, pos + len)?
+        pos += len
+      } else {
+        break
+      }
+    }
+  } else {
+    let count = ((header[76].to_int() << 8) | header[77].to_int()).to_int64()
+    let table_end = 78L + 8L * count
+    if table_end > total {
+      return Ok(false)
+    }
+    let mut prev = 0L
+    let mut i = 0L
+    while i < count {
+      let record = read_source_exact(read_at, 78L + 8L * i, 4)?
+      let offset = read_u32_be(record, 0).to_int64()
+      if offset < table_end || offset < prev || offset > total {
+        break
+      }
+      if prev != 0L {
+        transform(prev, offset)?
+      }
+      prev = offset
+      i += 1L
+    }
+    if i == count && prev != 0L {
+      transform(prev, total)?
+    }
+  }
+  emit_literal_range(read_at, emit, cursor, total, literal_chunk)?
+  Ok(true)
+}

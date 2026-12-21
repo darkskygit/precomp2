@@ -27,6 +27,21 @@ fn segment_data_limit(orig_len : UInt64, cap : UInt64) -> UInt64 {
   if bound < cap { bound } else { cap }
 }
 
+fn fits_decoder_frame(segment : Pcf2Segment) -> Bool {
+  let cap = u64_saturating_add(DecodeConfig::default().max_total_output, segment_input_slack)
+  segment.meta.length().to_int64().to_uint64() <= segment_meta_limit(segment.orig_len, cap) &&
+  segment.data.length().to_int64().to_uint64() <= segment_data_limit(segment.orig_len, cap)
+}
+
+fn frames_fit_decoder(segments : Array[Pcf2Segment]) -> Bool {
+  for segment in segments {
+    if !fits_decoder_frame(segment) {
+      return false
+    }
+  }
+  true
+}
+
 fn decode_stream_with_len(
   input : Bytes,
   offset : Int,
@@ -66,14 +81,7 @@ fn decode_stream_with_len(
     data_len_u > segment_data_limit(seg.orig_len, seg_cap) {
       return Err(Error::Other("decode output exceeds budget"))
     }
-    let data = match decode_segment(seg, config, depth, budget) {
-      Ok(d) => d
-      Err(e) => return Err(e)
-    }
-    let actual_len = data.length().to_int64().to_uint64()
-    if actual_len != seg.orig_len {
-      return Err(Error::SizeMismatch(seg.orig_len, actual_len))
-    }
+    let data = decode_segment_checked(seg, config, depth, budget)?
     append_bytes(out, data)
   }
   Ok((bytes_from_array(out), decoder.pos - offset))
@@ -121,4 +129,178 @@ fn decode_bytes_recover(
     return Err(Error::InvalidHeader("no recoverable PCF2 container"))
   }
   Ok(bytes_from_array(out))
+}
+
+let stream_chunk_size : Int = 65536
+
+// The callback can return short reads. An empty result marks EOF.
+fn stream_read_exact(
+  read : (Int) -> Result[Bytes, Error],
+  len : Int,
+) -> Result[Bytes, Error] {
+  if len < 0 || len > max_contiguous_bytes {
+    return Err(Error::LengthOverflow)
+  }
+  if len == 0 {
+    return Ok(Bytes::new(0))
+  }
+  let first_want = if len < stream_chunk_size { len } else { stream_chunk_size }
+  let first = stream_read_page(read, first_want, len, 0)?
+  if first_want == len {
+    return Ok(first)
+  }
+  let pages : Array[Bytes] = [first]
+  let mut filled = first_want
+  while filled < len {
+    let remaining = len - filled
+    let want = if remaining < stream_chunk_size { remaining } else { stream_chunk_size }
+    pages.push(stream_read_page(read, want, len, filled)?)
+    filled += want
+  }
+  let out = Bytes::new(len)
+  let mut offset = 0
+  for page in pages {
+    let n = page.length()
+    page.blit_to(out, 0, offset, n)
+    offset += n
+  }
+  Ok(out)
+}
+
+// Retain at most one buffer per page regardless of the source's read sizes.
+// Allocate the contiguous segment only once its declared bytes have arrived.
+fn stream_read_page(
+  read : (Int) -> Result[Bytes, Error],
+  size : Int,
+  total : Int,
+  preceding : Int,
+) -> Result[Bytes, Error] {
+  let first = stream_read_piece(read, size, total, preceding)?
+  let mut filled = first.length()
+  if filled == size {
+    return Ok(first)
+  }
+  let page = Bytes::new(size)
+  first.blit_to(page, 0, 0, filled)
+  while filled < size {
+    let chunk = stream_read_piece(read, size - filled, total, preceding + filled)?
+    let n = chunk.length()
+    chunk.blit_to(page, 0, filled, n)
+    filled += n
+  }
+  Ok(page)
+}
+
+fn stream_read_piece(
+  read : (Int) -> Result[Bytes, Error],
+  want : Int,
+  total : Int,
+  filled : Int,
+) -> Result[Bytes, Error] {
+  let chunk = read(want)?
+  let n = chunk.length()
+  if n == 0 {
+    return Err(Error::SizeMismatch(total.to_int64().to_uint64(), filled.to_int64().to_uint64()))
+  }
+  if n > want {
+    return Err(Error::Other("reader returned more bytes than requested"))
+  }
+  Ok(chunk)
+}
+
+fn stream_read_varint(read : (Int) -> Result[Bytes, Error]) -> Result[UInt64, Error] {
+  let bytes = Bytes::new(10)
+  let mut i = 0
+  while i < 10 {
+    let byte = stream_read_exact(read, 1)?[0]
+    bytes[i] = byte
+    if (byte.to_int() & 0x80) == 0 {
+      return read_varint(bytes)
+    }
+    i += 1
+  }
+  read_varint(bytes)
+}
+
+///| Decode one independently framed segment after a caller has located it.
+pub fn decode_one_segment(segment : Pcf2Segment, config : DecodeConfig) -> Result[Bytes, Error] {
+  segment.validate()?
+  decode_segment_checked(segment, config, 0, DecodeBudget::new())
+}
+
+fn decode_segment_checked(
+  segment : Pcf2Segment,
+  config : DecodeConfig,
+  depth : Int,
+  budget : DecodeBudget,
+) -> Result[Bytes, Error] {
+  budget.check(segment.orig_len, config)?
+  let data = decode_segment(segment, config, depth, budget)?
+  let actual = data.length().to_int64().to_uint64()
+  if actual != segment.orig_len {
+    return Err(Error::SizeMismatch(segment.orig_len, actual))
+  }
+  Ok(data)
+}
+
+///| Pull one PCF2 container and emit its decoded bytes. The reader returns up
+///| to the requested number of bytes or an empty buffer at EOF. The sink must
+///| consume each chunk before returning. Literal payloads use 64 KiB chunks.
+///| Recovery requires `decode_bytes`. An error can follow earlier sink writes.
+pub fn decode_reader_to_sink(
+  read : (Int) -> Result[Bytes, Error],
+  sink : (Bytes) -> Result[Unit, Error],
+  config : DecodeConfig,
+) -> Result[UInt64, Error] {
+  if config.recover {
+    return Err(Error::Other("recover mode requires decode_bytes"))
+  }
+  let header = Pcf2Header::decode(stream_read_exact(read, 18)?)?
+  let budget = DecodeBudget::new()
+  budget.check(header.original_size, config)?
+  let cap = u64_saturating_add(config.max_total_output, segment_input_slack)
+  let mut remaining = header.original_size
+  while remaining > 0UL {
+    let prefix = stream_read_exact(read, 2)?
+    let kind = prefix[0]
+    let flags = prefix[1]
+    let kind_value = match SegmentKind::from_u8(kind) {
+      Some(value) => value
+      None => return Err(Error::InvalidSegment("unknown segment kind"))
+    }
+    if header.version < kind_value.min_version() {
+      return Err(Error::InvalidSegment("segment kind requires v2"))
+    }
+    let orig_len = stream_read_varint(read)?
+    let meta_len = stream_read_varint(read)?
+    let data_len = stream_read_varint(read)?
+    if flags != (0).to_byte() || orig_len > remaining {
+      return Err(Error::InvalidSegment("invalid segment framing"))
+    }
+    budget.check(orig_len, config)?
+    if meta_len > segment_meta_limit(orig_len, cap) || data_len > segment_data_limit(orig_len, cap) {
+      return Err(Error::Other("decode output exceeds budget"))
+    }
+    if kind == SegmentKind::Lit.to_u8() {
+      if meta_len != 0UL || orig_len != data_len {
+        return Err(Error::InvalidSegment("invalid literal framing"))
+      }
+      let mut pending = data_len
+      while pending > 0UL {
+        let len = if pending < 65536UL { pending.to_int() } else { stream_chunk_size }
+        let chunk = stream_read_exact(read, len)?
+        budget.consume(len, config)?
+        sink(chunk)?
+        pending -= len.to_int64().to_uint64()
+      }
+    } else {
+      let meta = stream_read_exact(read, u64_to_int_checked(meta_len)?)?
+      let data = stream_read_exact(read, u64_to_int_checked(data_len)?)?
+      let segment = Pcf2Segment::{ kind, flags, orig_len, meta, data }
+      segment.validate()?
+      sink(decode_segment_checked(segment, config, 0, budget)?)?
+    }
+    remaining -= orig_len
+  }
+  Ok(header.original_size)
 }

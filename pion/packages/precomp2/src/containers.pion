@@ -1,4 +1,7 @@
-///| ZIP and SWF container codecs wrapping DEFLATE and zlib streams.
+///| ZIP and SWF container codecs wrapping reversible streams.
+
+import "slices"
+import "zip"
 
 let zip_local_magic : ImmBytes = bytes_from_array([
   (0x50).to_byte(),
@@ -9,83 +12,252 @@ let zip_local_magic : ImmBytes = bytes_from_array([
 
 let swf_cws_magic : ImmBytes = ImmBytes::from_string("CWS")
 
+fn encode_embedded_image(
+  input : Bytes,
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+) -> Result[Option[Array[Pcf2Segment]], Error] {
+  if bytes_starts_with(input, png_signature) {
+    return encode_png(input, config, depth, budget)
+  }
+  if !config.enable_jpeg {
+    return Ok(None)
+  }
+  match encode_jpg(input)? {
+    Some(segment) => Ok(Some([segment]))
+    None => Ok(None)
+  }
+}
+
 fn encode_zip(
   input : Bytes,
   config : EncodeConfig,
   depth : Int,
   budget : EncodeBudget,
 ) -> Result[Option[Array[Pcf2Segment]], Error] {
-  let ilen = input.length()
-  if ilen < 4 || !bytes_starts_with(input, zip_local_magic) {
+  if !bytes_starts_with(input, zip_local_magic) {
     return Ok(None)
   }
-  let before = budget.total_output
   let segments : Array[Pcf2Segment] = []
-  let mut cursor = 0
-  let mut offset = 0
-  while 30 <= ilen - offset {
-    if !bytes_starts_with_at(input, offset, zip_local_magic) {
+  let read_at = fn(offset : Int64, size : Int) -> Result[Bytes, Error] {
+    read_from_bytes(input, offset, size)
+  }
+  let emit = fn(segment : Pcf2Segment) -> Result[Unit, Error] {
+    segments.push(segment)
+    Ok(())
+  }
+  let matched = visit_zip(input.length().to_int64(), read_at, emit, config, depth, budget, max_contiguous_bytes, stream_chunk_size)?
+  if matched { Ok(Some(segments)) } else { Ok(None) }
+}
+
+struct LocalZipHeader {
+  start : Int64
+  method : UInt
+  flags : Int
+  size : Int64
+  expanded_size : Int64
+  crc : UInt
+}
+
+fn local_zip_header(
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  offset : Int64,
+  bound : Int64,
+) -> Result[Option[LocalZipHeader], Error] {
+  if offset > bound - 30L {
+    return Ok(None)
+  }
+  let data = read_source_exact(read_at, offset, 30)?
+  if read_u32_le(data, 0) != zip::sig_local_file_header {
+    return Ok(None)
+  }
+  let length = 30L + read_u16_le(data, 26).to_int64() + read_u16_le(data, 28).to_int64()
+  if length > bound - offset {
+    return Ok(None)
+  }
+  Ok(Some(LocalZipHeader::{
+    start: offset + length,
+    method: read_u16_le(data, 8).to_uint(),
+    flags: read_u16_le(data, 6),
+    size: read_u32_le(data, 18).to_int64(),
+    expanded_size: read_u32_le(data, 22).to_int64(),
+    crc: read_u32_le(data, 14),
+  }))
+}
+
+fn local_zip_within_limits(
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  total : Int64,
+) -> Result[Bool, Error] {
+  let mut offset = 0L
+  let mut count = 0L
+  let mut metadata = 0L
+  while true {
+    let header = match local_zip_header(read_at, offset, total)? {
+      Some(value) => value
+      None => break
+    }
+    if (header.flags & 8) != 0 || header.size == 4294967295L || header.size > total - header.start {
       break
     }
-    let flags = read_u16_le(input, offset + 6)
-    if (flags & 0x0008) != 0 {
-      budget.total_output = before
-      return Ok(None)
+    count += 1L
+    metadata += header.start - offset
+    if count > zip_max_entries || metadata > zip_max_directory_bytes {
+      return Ok(false)
     }
-    let compression = read_u16_le(input, offset + 8)
-    let csize_u = read_u32_le(input, offset + 18)
-    if csize_u > 0x7FFFFFFFU {
-      break
-    }
-    let compressed_size = csize_u.to_int()
-    let name_len = read_u16_le(input, offset + 26)
-    let extra_len = read_u16_le(input, offset + 28)
-    let hdr_tail = match int_checked_add(30, name_len) {
-      Some(v) =>
-      match int_checked_add(v, extra_len) {
-        Some(v2) => v2
-        None => break
+    offset = header.start + header.size
+  }
+  Ok(true)
+}
+
+// The directory supplies sizes for bit-3 entries and ZIP64. The same local
+// header parser walks incomplete archives that contain only local entries.
+fn visit_zip(
+  total : Int64,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  emit : (Pcf2Segment) -> Result[Unit, Error],
+  config : EncodeConfig,
+  depth : Int,
+  budget : EncodeBudget,
+  max_segment : Int,
+  literal_chunk : Int,
+) -> Result[Bool, Error] {
+  let (entries, directory) = match probe_zip_directory(read_at, total)? {
+    ZipDirectory::Missing => {
+      if !local_zip_within_limits(read_at, total)? {
+        emit_literal_range(read_at, emit, 0L, total, literal_chunk)?
+        return Ok(true)
       }
-      None => break
+      ([], None)
     }
-    let data_start = match int_checked_add(offset, hdr_tail) {
-      Some(v) => v
-      None => break
+    ZipDirectory::Rejected => {
+      emit_literal_range(read_at, emit, 0L, total, literal_chunk)?
+      return Ok(true)
     }
-    let data_end = match int_checked_add(data_start, compressed_size) {
-      Some(e) => e
-      None => break
-    }
-    if data_end > ilen {
-      break
-    }
-    if cursor < data_start {
-      segments.push(Pcf2Segment::lit(bytes_slice(input, cursor, data_start)))
-    }
-    let slice = bytes_slice(input, data_start, data_end)
-    if compression == 8 {
-      match encode_deflate(slice, config, depth, budget) {
-        Ok(Some(seg)) => segments.push(seg)
-        Ok(None) => {
-          budget.total_output = before
-          return Ok(None)
+    ZipDirectory::Present(start, count) => {
+      let mut failure : Option[Error] = None
+      let zip_read = fn(offset : Int64, len : Int) -> Result[Bytes, String] {
+        if offset < 0L || len < 0 || offset > total - len.to_int64() {
+          return Err("invalid ZIP parser input range")
         }
-        Err(e) => return Err(e)
+        match failure {
+          Some(err) => return Err(err.to_string())
+          None => ()
+        }
+        match read_source_exact(read_at, offset, len) {
+          Ok(bytes) => Ok(bytes)
+          Err(err) => {
+            let text = err.to_string()
+            failure = Some(err)
+            Err(text)
+          }
+        }
+      }
+      let limits = zip::Limits::{ ..zip::Limits::streaming(), reject_overlaps: false }
+      let parsed = zip::ZipStreamReader::open_with_limits(total, zip_read, limits)
+      match failure {
+        Some(err) => return Err(err)
+        None => ()
+      }
+      match parsed {
+        Ok(value) if value.len().to_int64() == count => (value.entries(), Some(start))
+        _ => {
+          emit_literal_range(read_at, emit, 0L, total, literal_chunk)?
+          return Ok(true)
+        }
+      }
+    }
+  }
+  slices::sort_by_key(entries, fn(entry : zip::ZipEntry) -> Int64 { entry.local_header_offset })
+  let has_directory = match directory { Some(_) => true; None => false }
+  let mut cursor = 0L
+  let mut local_offset = 0L
+  let mut i = 0
+  while true {
+    let (offset, bound, directory_entry) = if has_directory {
+      if i == entries.length() {
+        break
+      }
+      let entry = entries[i]
+      i += 1
+      let end = match directory { Some(value) => value; None => total }
+      let next = if i < entries.length() { entries[i].local_header_offset } else { end }
+      let bound = if next < end { next } else { end }
+      (entry.local_header_offset, bound, Some(entry))
+    } else {
+      (local_offset, total, None)
+    }
+    if offset < cursor { continue }
+    let header = match local_zip_header(read_at, offset, bound)? {
+      Some(value) => value
+      None => {
+        if !has_directory { break }
+        continue
+      }
+    }
+    let (size, expanded_size, crc) = match directory_entry {
+      Some(entry) => {
+        if entry.method != header.method || (entry.flags & zip::flag_encrypted) != 0U {
+          continue
+        }
+        (entry.compressed_size, entry.uncompressed_size, entry.crc32)
+      }
+      None => {
+        if (header.flags & 8) != 0 || header.size == 4294967295L || header.size > total - header.start {
+          break
+        }
+        local_offset = header.start + header.size
+        (header.size, header.expanded_size, header.crc)
+      }
+    }
+    let local_disagrees = (header.flags & 8) == 0 && (
+      (header.size != 4294967295L && header.size != size) ||
+      (header.expanded_size != 4294967295L && header.expanded_size != expanded_size) ||
+      header.crc != crc
+    )
+    if local_disagrees || (header.flags & 1) != 0 ||
+    size <= 0L || size > max_segment.to_int64() || size > bound - header.start ||
+    expanded_size > max_segment.to_int64() ||
+    (header.method != 0U && header.method != 8U) {
+      continue
+    }
+    let len = size.to_int()
+    let entry_budget = EncodeBudget::new()
+    let remaining = budget.remaining(config)
+    let cap = max_segment.to_int64().to_uint64()
+    let entry_config = EncodeConfig::{
+      ..config,
+      max_total_output: if remaining < cap { remaining } else { cap },
+    }
+    let payload = read_source_exact(read_at, header.start, len)?
+    let encoded = if header.method == 0U {
+      if size == expanded_size && crc32(payload) == crc {
+        encode_embedded_image(payload, entry_config, depth, entry_budget)
+      } else {
+        Ok(None)
       }
     } else {
-      segments.push(Pcf2Segment::lit(slice))
+      match encode_deflate_checked(payload, entry_config, depth, entry_budget, Some((expanded_size, crc))) {
+        Ok(Some(segment)) => Ok(Some([segment]))
+        Ok(None) => Ok(None)
+        Err(err) => Err(err)
+      }
     }
-    cursor = data_end
-    offset = data_end
+    match encoded {
+      Ok(Some(segments)) if frames_fit_decoder(segments) => {
+        emit_literal_range(read_at, emit, cursor, header.start, literal_chunk)?
+        for segment in segments {
+          emit(segment)?
+        }
+        budget.total_output += entry_budget.total_output
+        cursor = header.start + size
+      }
+      _ => ()
+    }
   }
-  if segments.length() == 0 {
-    budget.total_output = before
-    return Ok(None)
-  }
-  if cursor < ilen {
-    segments.push(Pcf2Segment::lit(bytes_slice(input, cursor, ilen)))
-  }
-  Ok(Some(segments))
+  emit_literal_range(read_at, emit, cursor, total, literal_chunk)?
+  Ok(true)
 }
 
 fn encode_swf(

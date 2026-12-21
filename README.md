@@ -15,7 +15,7 @@ The project is inspired by [precomp-cpp](https://github.com/schnaader/precomp-cp
 | **Targets** | Native (`#![forbid(unsafe_code)]`) | Native & **Wasm32** (`--target wasm32 --no-main`) |
 | **Runtime / FFI** | Rust std + Tokio async decode (`libwebp-sys` C bindings for WebP) | **100% pure Pion**, zero C/FFI, zero `World` dependency |
 | **Codec stack** | `base64`, `bzip2`, `flate2`, `preflate-rs`, `lepton_jpeg`, `lz4_flex`, `webp` | [`AFK-surf/pion-packages`](https://github.com/AFK-surf/pion-packages) (`base64`, `bzip2`, `flate`, `lepton`, `preflate`, `webp`) + built-in LZ4HC |
-| **API parity** | `encode_bytes`, `encode_bytes_with_stats`, `decode_bytes` (incl. `recover`), `decode_async`, `decode_image_for_display`, `analyze_unityfs` | `encode_bytes`, `encode_bytes_with_stats`, `decode_bytes` (incl. `recover`), `decode_image_for_display`, `analyze_unityfs` |
+| **API parity** | `probe_header`, `encode_bytes`, `encode_bytes_with_stats`, `decode_bytes` (incl. `recover`), `decode_async`, `decode_image_for_display`, `analyze_unityfs` | `probe_header`, `encode_bytes`, `encode_bytes_with_stats`, `decode_bytes` (incl. `recover`), `decode_image_for_display`, `analyze_unityfs` |
 
 ## Supported Formats & Cross-Language Interoperability
 
@@ -30,13 +30,15 @@ Both implementations share the same **PCF2** container framing (`SegmentKind` ta
 | Legacy v1 PCF2 (`Lit` containers) | `Lit` (0) | ✅ | ✅ | **Byte-exact bidirectional** (`fixtures/pdf-v1-{0,1,2}.pcf`) |
 | PNG (`IDAT` + lossless WebP pixel carrier) | `PngIdat` (4) | ✅ | ✅ | **Byte-exact bidirectional** (`decode_bytes` + `decode_image_for_display`) |
 | DEFLATE / zlib / gzip / ZIP / SWF | `Dflt` (1), `Zlib` (2), `Gzip` (3) | ✅ | ✅ | **Byte-exact bidirectional** (`preflate-rs 0.7` wire format) |
-| JPEG (incl. MJPG without DHT) | `Jpg` (5) | ✅ | ✅ | **Byte-exact bidirectional** (Dropbox Lepton v1 `0xCF 0x84` wire format) |
+| JPEG (incl. MJPG without DHT) | `Jpg` (5) | ✅ | ✅ | **Lossless bidirectional** (Dropbox Lepton v1 `0xCF 0x84` wire format, with encoder-specific payloads) |
 | PDF streams (Flate, DCT, ASCIIHex/85, predictors, legacy BMP) | `PdfFlate` (9, legacy read), `PdfStream` (10) | ✅ | ✅ | **Byte-exact bidirectional** (`decode_bytes` across all PDF stream variants) |
+
+ZIP/EPUB/CBZ entries use the archive directory, including ZIP64 and data descriptors. Deflated entries use the DEFLATE transform. Stored JPEG and PNG entries, UMD zlib and image blocks, and image or zlib payloads at supported Palm Database record boundaries reuse the same codecs. Unsupported payloads and gaps stay literal.
 
 ## Repository Layout
 
 - `rust/`: Reference Rust crate (`precomp2`, `#![forbid(unsafe_code)]`), including `tests/lz4-reference`, `examples/`, `fuzz/`, and `tools/lz4-matrix/`.
-- `pion/`: Pure-Pion workspace (`packages/precomp2`), pulling `base64`, `bzip2`, `flate`, `lepton`, `preflate`, and `webp` directly from [`AFK-surf/pion-packages`](https://github.com/AFK-surf/pion-packages).
+- `pion/`: Pure-Pion workspace (`packages/precomp2`), pulling `base64`, `bzip2`, `flate`, `lepton`, `preflate`, `slices`, `webp`, and `zip` directly from [`AFK-surf/pion-packages`](https://github.com/AFK-surf/pion-packages).
 - `fixtures/`: Shared binary test fixtures (JPEG, PNG, legacy v1 PCF2, and `qpdf` PDFs).
 - `benchmarks/`: Head-to-head Rust (`--release`) vs Pion (`--release`) benchmark suite and cross-language PCF2 interoperability harness (`benchmarks/run.sh`, `benchmarks/RESULTS.md`).
 
@@ -96,6 +98,24 @@ Compile directly to Wasm32 without host bindings:
 ```sh
 pionc build --target wasm32 --no-main -o /tmp/precomp2.wasm pion/packages/precomp2
 ```
+
+### Streaming
+
+Rust `encode_reader` accepts a seekable reader and a writer. Pion `encode_to_sink` accepts the source length, a positioned read callback, and a sink callback. Seekable input lets the encoder read ZIP directories and resolve PDF indirect references without loading the whole book. Use `encode_reader_with_limit` or `encode_to_sink_with_limit` to change the default 16 MiB per-segment transform limit. Oversized payloads stay literal in chunks of at most 64 KiB. The encoder also checks the decoder's frame-size limits before committing a transform. ZIP parsing caps the directory at 100,000 entries and 16 MiB of metadata. PDF scanning caps its retained object and stream metadata before transforming any payloads.
+
+Rust `decode_reader` and Pion `decode_reader_to_sink` read sequentially and emit decoded output immediately. Literal segments are copied in chunks. A transformed segment is buffered for reconstruction and checked against its declared original size. The sink can forward output to a Zstandard stream, and a Zstandard decoder can supply bytes to the sequential PCF2 reader. Stream operations may emit bytes before returning an error. Use buffered decoding for recovery mode.
+
+`decode_one_segment` restores an independently located segment without decoding earlier segments. A standalone encoded JPEG still carries the PCF2 header and segment framing.
+
+### Header probes and encoding options
+
+`probe_header` examines up to 68 bytes and reports `Supported(format)`, `Incompressible(format)`, or `Unknown`. A recognized header indicates a likely format. The encoder still validates the input and preserves literal bytes when a transform cannot be applied. `HeaderProbe::should_preprocess` also checks whether the format's codec is enabled.
+
+Set `EncodeConfig.fast_check` to require a supported header for top-level preprocessing in both buffered and streaming encoders. With this setting, unknown inputs and formats such as CHM and DjVu go directly to literals. The default is `false`, which keeps the full candidate search for headerless formats such as raw DEFLATE and Base64, even when their first bytes resemble another format.
+
+`EncodeConfig.enable_jpeg` defaults to `true`. Set it to `false` to skip Lepton for standalone JPEGs and JPEGs in ZIP containers and ebook records. PDF DCT streams follow `enable_pdf_dct` independently. PNG IDAT preprocessing remains available with `enable_png_webp` disabled.
+
+Start from `EncodeConfig::default()` and override the fields you need so your configuration can pick up defaults for new options.
 
 ## Build & Test
 

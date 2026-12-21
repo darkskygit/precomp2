@@ -1,7 +1,7 @@
 ///| PDF physical stream range scanner and indirect reference resolution.
 
-fn pdf_stream_end(data : Bytes, end : Int) -> Option[Int] {
-  let parser = PdfParser::{ data, pos: end }
+fn pdf_stream_end(data : PdfInput, end : Int) -> Option[Int] {
+  let parser = PdfParser::new(data, end)
   if parser.word(kw_endstream) && parser.word(kw_endobj) {
     Some(parser.pos)
   } else {
@@ -9,13 +9,13 @@ fn pdf_stream_end(data : Bytes, end : Int) -> Option[Int] {
   }
 }
 
-fn pdf_unresolved_end(data : Bytes, start : Int) -> Option[Int] {
+fn pdf_unresolved_end(data : PdfInput, start : Int) -> Option[Int] {
   let mut pos = start
   while true {
-    match bytes_find_from(data, kw_endstream, pos) {
+    match data.find(pos, kw_endstream) {
       None => return None
       Some(found) => {
-        if found > start && pdf_whitespace(data[found - 1]) {
+        if found > start && pdf_whitespace(data.at(found - 1)) {
           match pdf_stream_end(data, found) {
             Some(end) => return Some(end)
             None => ()
@@ -59,9 +59,35 @@ fn pdf_should_resolve_key(k : Bytes) -> Bool {
   bytes_eq(k, "ColorSpace".to_bytes())
 }
 
+fn pdf_reserve_value(value : PdfValue, parser : PdfParser) -> Bool {
+  if !parser.reserve_metadata(64) {
+    return false
+  }
+  match value {
+    PdfValue::Name(name) => parser.reserve_metadata(name.length())
+    PdfValue::Array(items) => {
+      for item in items {
+        if !pdf_reserve_value(item, parser) { return false }
+      }
+      true
+    }
+    PdfValue::Dict(items) => {
+      for item in items {
+        let (key, child) = item
+        if !parser.reserve_metadata(64 + key.length()) || !pdf_reserve_value(child, parser) {
+          return false
+        }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
 fn pdf_resolve_dict(
   dict : PdfValue,
   objects : Map[String, PdfValue],
+  parser : PdfParser,
 ) -> PdfValue {
   match dict {
     PdfValue::Dict(items) => {
@@ -72,7 +98,13 @@ fn pdf_resolve_dict(
         let mut rv = v
         if pdf_should_resolve_key(k) {
           match pdf_resolve(v, objects, 0) {
-            Some(resolved) => rv = resolved
+            Some(resolved) => {
+              match v {
+                PdfValue::Ref(_, _) => { let _ = pdf_reserve_value(resolved, parser) }
+                _ => ()
+              }
+              rv = resolved
+            }
             None => ()
           }
         }
@@ -83,7 +115,13 @@ fn pdf_resolve_dict(
               let mut pi = 0
               while pi < params.length() {
                 match pdf_resolve(params[pi], objects, 0) {
-                  Some(rp) => resolved_params.push(rp)
+                  Some(rp) => {
+                    match params[pi] {
+                      PdfValue::Ref(_, _) => { let _ = pdf_reserve_value(rp, parser) }
+                      _ => ()
+                    }
+                    resolved_params.push(rp)
+                  }
                   None => resolved_params.push(params[pi])
                 }
                 pi += 1
@@ -103,11 +141,15 @@ fn pdf_resolve_dict(
 }
 
 fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
+  pdf_scan_source(PdfInput::from_bytes(data))
+}
+
+fn pdf_scan_source(data : PdfInput) -> Array[PdfStreamRange] {
   let len = data.length()
-  let parser = PdfParser::{ data, pos: 0 }
+  let parser = PdfParser::new(data, 0)
   let objects : Map[String, PdfValue] = Map::new()
   let pending : Array[(Int, PdfValue)] = []
-  while parser.pos < len {
+  while !parser.window_eof && parser.metadata_remaining >= 0 && parser.pos < data.length() {
     parser.skip()
     let start = parser.pos
     let header_opt : Option[(UInt64, UInt64)] = match parser.number() {
@@ -122,6 +164,7 @@ fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
       Some(pair) => pair
       None => {
         parser.pos = start
+        let budget_before = parser.metadata_remaining
         match parser.value(0) {
           Some(_) => ()
           None =>
@@ -130,6 +173,9 @@ fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
           } else {
             break
           }
+        }
+        if parser.metadata_remaining >= 0 {
+          parser.metadata_remaining = budget_before
         }
         continue
       }
@@ -141,18 +187,21 @@ fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
         continue
       }
     }
+    if objects.length() + pending.length() >= pdf_metadata_records || !parser.reserve_metadata(128) {
+      return []
+    }
     let is_dict = match parsed_val {
       PdfValue::Dict(_) => true
       _ => false
     }
     if is_dict && parser.word(kw_stream) {
       let sstart = if parser.pos + 1 < len &&
-      data[parser.pos] == (0x0D).to_byte() &&
-      data[parser.pos + 1] == (0x0A).to_byte() {
+      data.at(parser.pos) == (0x0D).to_byte() &&
+      data.at(parser.pos + 1) == (0x0A).to_byte() {
         parser.pos + 2
       } else if parser.pos < len &&
-      (data[parser.pos] == (0x0A).to_byte() ||
-        data[parser.pos] == (0x0D).to_byte()) {
+      (data.at(parser.pos) == (0x0A).to_byte() ||
+        data.at(parser.pos) == (0x0D).to_byte()) {
         parser.pos + 1
       } else {
         break
@@ -190,6 +239,9 @@ fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
       }
     }
   }
+  if parser.metadata_remaining < 0 {
+    return []
+  }
   let result : Array[PdfStreamRange] = []
   let mut previous_end = 0
   let mut pi = 0
@@ -223,9 +275,54 @@ fn pdf_scan_streams(data : Bytes) -> Array[PdfStreamRange] {
       None => continue
       Some(_) => ()
     }
-    let resolved_dict = pdf_resolve_dict(dict, objects)
+    let resolved_dict = pdf_resolve_dict(dict, objects, parser)
+    if !parser.reserve_metadata(64) {
+      return []
+    }
     result.push(PdfStreamRange::{ start: sstart, end, dict: resolved_dict })
     previous_end = end
   }
   result
+}
+
+fn visit_pdf(
+  source_size : Int64,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  emit : (Pcf2Segment) -> Result[Unit, Error],
+  config : EncodeConfig,
+  budget : EncodeBudget,
+  max_segment : Int,
+) -> Result[Unit, Error] {
+  if source_size > 2147483631L {
+    return emit_literal_range(read_at, emit, 0L, source_size, stream_chunk_size)
+  }
+  let source = PdfInput::from_reader(source_size.to_int(), read_at)
+  let streams = pdf_scan_source(source)
+  match source.failed {
+    Some(err) => return Err(err)
+    None => ()
+  }
+  let mut cursor = 0L
+  for stream in streams {
+    let len = stream.end - stream.start
+    if stream.start.to_int64() < cursor || len > max_segment {
+      continue
+    }
+    let start = stream.start.to_int64()
+    let bytes = read_source_exact(read_at, start, len)?
+    let rem = budget.remaining(config)
+    let cap = max_segment.to_int64().to_uint64()
+    let limited = EncodeConfig::{ ..config, max_total_output: if rem < cap { rem } else { cap } }
+    let block_budget = EncodeBudget::new()
+    match pdf_transform_checked(bytes, stream.dict, limited, 0, block_budget) {
+      Some(segment) => {
+        emit_literal_range(read_at, emit, cursor, start, stream_chunk_size)?
+        emit(segment)?
+        budget.total_output += block_budget.total_output
+        cursor = stream.end.to_int64()
+      }
+      None => ()
+    }
+  }
+  emit_literal_range(read_at, emit, cursor, source_size, stream_chunk_size)
 }

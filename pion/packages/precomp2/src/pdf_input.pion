@@ -1,0 +1,80 @@
+///| A PDF syntax source backed by bytes or a bounded random-access window.
+
+struct PdfInput {
+  size : Int
+  read_at : Option[(Int64, Int) -> Result[Bytes, Error]]
+  mut window : Bytes
+  mut start : Int
+  mut failed : Option[Error]
+}
+
+fn PdfInput::from_bytes(data : Bytes) -> PdfInput {
+  PdfInput::{ size: data.length(), read_at: None, window: data, start: 0, failed: None }
+}
+
+fn PdfInput::from_reader(
+  size : Int,
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+) -> PdfInput {
+  PdfInput::{ size, read_at: Some(read_at), window: Bytes::new(0), start: 0, failed: None }
+}
+
+fn PdfInput::length(self : PdfInput) -> Int {
+  match self.failed {
+    None => self.size
+    Some(_) => 0
+  }
+}
+
+fn PdfInput::at(self : PdfInput, pos : Int) -> Byte {
+  if pos < 0 || pos >= self.length() {
+    return (0).to_byte()
+  }
+  if pos < self.start || pos - self.start >= self.window.length() {
+    match self.read_at {
+      None => return (0).to_byte()
+      Some(read_at) => {
+        let start = pos - pos % stream_chunk_size
+        let remaining = self.size - start
+        let count = if remaining < stream_chunk_size { remaining } else { stream_chunk_size }
+        match read_source_exact(read_at, start.to_int64(), count) {
+          Ok(data) => {
+            self.start = start
+            self.window = data
+          }
+          Err(err) => {
+            self.failed = Some(err)
+            return (0).to_byte()
+          }
+        }
+      }
+    }
+  }
+  self.window[pos - self.start]
+}
+
+fn PdfInput::matches_at(self : PdfInput, pos : Int, word : ImmBytes) -> Bool {
+  let n = word.length()
+  if n > self.length() - pos {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    if self.at(pos + i) != word[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn PdfInput::find(self : PdfInput, pos : Int, word : ImmBytes) -> Option[Int] {
+  let mut i = pos
+  while word.length() <= self.length() - i {
+    if self.matches_at(i, word) {
+      return Some(i)
+    }
+    i += 1
+  }
+  None
+}

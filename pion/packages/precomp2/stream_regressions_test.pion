@@ -1,0 +1,499 @@
+///| Native roundtrips and budget regressions for streaming containers.
+
+import "flate"
+import "zip"
+
+fn ranges_unwrap[T](value : Result[T, Error]) -> T {
+  match value {
+    Ok(v) => v
+    Err(err) => panic(err.to_string())
+  }
+}
+
+fn ranges_zip_unwrap[T](value : Result[T, zip::ZipError]) -> T {
+  match value {
+    Ok(v) => v
+    Err(err) => panic(err.to_string())
+  }
+}
+
+fn ranges_stream_encode(input : Bytes) -> Bytes {
+  ranges_stream_encode_with_config(input, EncodeConfig::default())
+}
+
+fn ranges_stream_encode_with_config(input : Bytes, config : EncodeConfig) -> Bytes {
+  ranges_stream_encode_with_limit(input, config, default_segment_work_bytes)
+}
+
+fn ranges_stream_encode_with_limit(input : Bytes, config : EncodeConfig, limit : Int) -> Bytes {
+  let output : Array[Byte] = []
+  let source = fn(at : Int64, n : Int) -> Result[Bytes, Error] {
+    read_from_bytes(input, at, n)
+  }
+  let sink = fn(bytes : Bytes) -> Result[Unit, Error] {
+    append_bytes(output, bytes)
+    Ok(())
+  }
+  ranges_unwrap(encode_to_sink_with_limit(input.length().to_int64(), source, sink, config, limit))
+  bytes_from_array(output)
+}
+
+fn ranges_stream_decode(input : Bytes, max_read : Int) -> Result[Bytes, Error] {
+  let output : Array[Byte] = []
+  let mut cursor = 0
+  let read = fn(want : Int) -> Result[Bytes, Error] {
+    let available = input.length() - cursor
+    let n0 = if want < max_read { want } else { max_read }
+    let len = if available < n0 { available } else { n0 }
+    let data = input.slice(cursor, cursor + len)
+    cursor += len
+    Ok(data)
+  }
+  let sink = fn(bytes : Bytes) -> Result[Unit, Error] {
+    append_bytes(output, bytes)
+    Ok(())
+  }
+  let _ = decode_reader_to_sink(read, sink, DecodeConfig::default())?
+  Ok(bytes_from_array(output))
+}
+
+fn ranges_check_both(data : Bytes, kinds : Array[Byte]) -> Unit {
+  ranges_check_both_with_config(data, kinds, EncodeConfig::default())
+}
+
+fn ranges_check_both_with_config(data : Bytes, kinds : Array[Byte], config : EncodeConfig) -> Unit {
+  let buffered = ranges_unwrap(encode_bytes(data, config))
+  for wire in [buffered, ranges_stream_encode_with_config(data, config)] {
+    ranges_check_wire(data, wire, kinds)
+  }
+}
+
+fn ranges_check_wire(data : Bytes, wire : Bytes, kinds : Array[Byte]) -> Unit {
+  let file = ranges_unwrap(Pcf2File::decode(wire))
+  let transformed : Array[Byte] = []
+  for segment in file.segments {
+    if segment.kind != (0).to_byte() {
+      transformed.push(segment.kind)
+    } else {
+      debug_assert(segment.orig_len <= 65536UL, "literal exceeds 64 KiB")
+    }
+  }
+  debug_assert(bytes_eq(bytes_from_array(transformed), bytes_from_array(kinds)), "unexpected range tags for \{data.length()} bytes: got \{transformed.length()}, wanted \{kinds.length()}")
+  debug_assert(bytes_eq(ranges_unwrap(ranges_stream_decode(wire, 65535)), data), "stream roundtrip")
+  debug_assert(bytes_eq(ranges_unwrap(decode_bytes(wire, DecodeConfig::default())), data), "buffered roundtrip")
+}
+
+fn ranges_local_record(data : Bytes, method : Int, plain : Bytes, out : Array[Byte]) -> Unit {
+  write_u32_le(0x04034b50U, out)
+  write_u16_le(20, out)
+  write_u16_le(0, out)
+  write_u16_le(method, out)
+  write_u32_le(0U, out)
+  write_u32_le(flate::crc32(plain), out)
+  write_u32_le(data.length().to_uint(), out)
+  write_u32_le(plain.length().to_uint(), out)
+  write_u32_le(0U, out)
+  append_bytes(out, data)
+}
+
+test "zip_high_ratio_xhtml_reverts_to_bounded_literals_and_preserves_following_jpeg" {
+  let sentence = "<p>repeated sentence in the XHTML chapter</p>\n".to_bytes()
+  let plain = Bytes::new(sentence.length() * 100000)
+  let mut i = 0
+  while i < plain.length() {
+    sentence.blit_to(plain, 0, i, sentence.length())
+    i += sentence.length()
+  }
+  let deflate = flate::deflate_compress_default(plain)
+  debug_assert(
+    plain.length().to_int64().to_uint64() >
+    segment_data_limit(deflate.length().to_int64().to_uint64(), 0xffffffffffffffffUL),
+    "fixture exceeds decoder frame limit",
+  )
+  let cover = make_test_bytes(e2e_minimal_jpg)
+  let book : Array[Byte] = []
+  ranges_local_record(deflate, 8, plain, book)
+  ranges_local_record(cover, 0, cover, book)
+  ranges_check_both(bytes_from_array(book), [(5).to_byte()])
+}
+
+fn ranges_zip(count : Int) -> Bytes {
+  let writer = zip::ZipWriter::new()
+  let mut i = 1
+  while i < count {
+    ranges_zip_unwrap(writer.add_file_stored(i.to_string(), Bytes::new(0)))
+    i += 1
+  }
+  ranges_zip_unwrap(writer.add_file_stored("cover.jpg", make_test_bytes(e2e_minimal_jpg)))
+  ranges_zip_unwrap(writer.finish())
+}
+
+test "zip_directory_and_local_count_limits_and_original_one_shot_io_error" {
+  for count in [100000, 100001] {
+    let kinds : Array[Byte] = if count == 100000 { [(5).to_byte()] } else { [] }
+    ranges_check_both(ranges_zip(count), kinds)
+    let local : Array[Byte] = []
+    let cover = make_test_bytes(e2e_minimal_jpg)
+    let empty = Bytes::new(0)
+    ranges_local_record(cover, 0, cover, local)
+    let mut i = 1
+    while i < count {
+      ranges_local_record(empty, 0, empty, local)
+      i += 1
+    }
+    ranges_check_both(bytes_from_array(local), kinds)
+  }
+  let book = ranges_zip(2)
+  for fail_at in [2, 3] {
+    let mut reads = 0
+    let read = fn(at : Int64, len : Int) -> Result[Bytes, Error] {
+      reads += 1
+      if reads == fail_at { return Err(Error::InvalidHeader("one directory read failed")) }
+      read_from_bytes(book, at, len)
+    }
+    let result = encode_to_sink(book.length().to_int64(), read, fn(_ : Bytes) { Ok(()) }, EncodeConfig::default())
+    match result {
+      Err(Error::InvalidHeader("one directory read failed")) => ()
+      _ => panic("lost source error"),
+    }
+    debug_assert(reads == fail_at, "source reused after error")
+  }
+}
+
+fn ranges_find_signature(bytes : Bytes, sig : UInt, from : Int) -> Int {
+  let mut at = from
+  while at <= bytes.length() - 4 {
+    if read_u32_le(bytes, at) == sig { return at }
+    at += 1
+  }
+  panic("missing signature")
+}
+
+fn ranges_set_u32(data : Bytes, offset : Int, value : UInt) -> Unit {
+  let b : Array[Byte] = []
+  write_u32_le(value, b)
+  bytes_from_array(b).blit_to(data, 0, offset, 4)
+}
+
+test "default_stream_limit_skips_zip_payload_above_16_mib" {
+  let size = 16777217
+  let empty = Bytes::new(0)
+  let header : Array[Byte] = []
+  ranges_local_record(empty, 0, empty, header)
+  let book = Bytes::new(30 + size)
+  bytes_from_array(header).blit_to(book, 0, 0, 30)
+  ranges_set_u32(book, 14, flate::crc32(book.slice(30, book.length())))
+  ranges_set_u32(book, 18, size.to_uint())
+  ranges_set_u32(book, 22, size.to_uint())
+  let mut reads = 0
+  let read = fn(at : Int64, n : Int) -> Result[Bytes, Error] {
+    reads += 1
+    read_from_bytes(book, at, n)
+  }
+  let sink = fn(_ : Bytes) -> Result[Unit, Error] { Ok(()) }
+  let config = EncodeConfig::default()
+  ranges_unwrap(encode_to_sink(book.length().to_int64(), read, sink, config))
+  let default_reads = reads
+  reads = 0
+  ranges_unwrap(encode_to_sink_with_limit(book.length().to_int64(), read, sink, config, 134217728))
+  debug_assert(reads - default_reads == (size + 65535) / 65536, "default limit scanned the oversized entry as a transform")
+}
+
+test "decode_parms_charges_only_indirect_values_at_metadata_limit" {
+  for over in [0, 1] {
+    let empty = Bytes::new(0)
+    let parser = PdfParser::new(PdfInput::from_bytes(empty), 0)
+    let name = Bytes::new(pdf_metadata_bytes - 64 + over)
+    let objects : Map[String, PdfValue] = Map::new()
+    objects.set(pdf_obj_key(2UL, 0UL), PdfValue::Name(name))
+    let params = PdfValue::Array([PdfValue::Null, PdfValue::Dict([]), PdfValue::Ref(2UL, 0UL)])
+    let dict = PdfValue::Dict([("DecodeParms".to_bytes(), params)])
+    let resolved = pdf_resolve_dict(dict, objects, parser)
+    if over == 0 {
+      match resolved.get(kw_decode_parms) {
+        Some(PdfValue::Array(values)) if values.length() == 3 => {
+          match (values[0], values[1], values[2]) {
+            (PdfValue::Null, PdfValue::Dict(_), PdfValue::Name(_)) => ()
+            _ => panic("DecodeParms values changed during resolution")
+          }
+        }
+        _ => panic("DecodeParms at the byte limit should resolve")
+      }
+    }
+    debug_assert(parser.metadata_remaining == -over, "incorrect DecodeParms budget charge")
+  }
+}
+
+test "zip64_descriptor_images_and_corrupt_bounds_order_and_encryption_are_lossless" {
+  let cover = make_test_bytes(e2e_minimal_jpg)
+  let chunks : Array[Byte] = []
+  let writer = zip::ZipStreamWriter::new(fn(chunk : Bytes) -> Result[Unit, String] {
+    append_bytes(chunks, chunk)
+    Ok(())
+  })
+  let opts = zip::WriteOptions::{ ..zip::WriteOptions::stored(), force_zip64: true }
+  ranges_zip_unwrap(writer.add_file_with_options("one.jpg", cover, opts))
+  ranges_zip_unwrap(writer.add_file_stored("two.jpg", cover))
+  let _ = ranges_zip_unwrap(writer.finish())
+  ranges_check_both(bytes_from_array(chunks), [(5).to_byte(), (5).to_byte()])
+  let extreme = bytes_from_array(chunks)
+  let locator = ranges_find_signature(extreme, 0x07064b50U, 0)
+  ranges_set_u32(extreme, locator + 8, 0xffffffffU)
+  ranges_set_u32(extreme, locator + 12, 0xffffffffU)
+  ranges_check_both(extreme, [])
+
+  let plain = zip::ZipWriter::new()
+  ranges_zip_unwrap(plain.add_file_stored("one.jpg", cover))
+  ranges_zip_unwrap(plain.add_file_stored("two.jpg", cover))
+  let book = ranges_zip_unwrap(plain.finish())
+  let cd = ranges_find_signature(book, 0x02014b50U, 0)
+  let next = ranges_find_signature(book, 0x02014b50U, cd + 4)
+  let end = ranges_find_signature(book, 0x06054b50U, next + 4)
+  let reverse : Array[Byte] = []
+  append_bytes(reverse, book.slice(0, cd))
+  append_bytes(reverse, book.slice(next, end))
+  append_bytes(reverse, book.slice(cd, next))
+  append_bytes(reverse, book.slice(end, book.length()))
+  ranges_check_both(bytes_from_array(reverse), [(5).to_byte(), (5).to_byte()])
+  for change in [0, 1, 2, 3, 4] {
+    let copy = book.slice(0, book.length())
+    let mut expected = [(5).to_byte()]
+    if change == 0 {
+      ranges_set_u32(copy, 18, 1U)
+    } else if change == 1 {
+      ranges_set_u32(copy, cd + 20, 250U)
+    } else if change == 2 {
+      copy[6] = (1).to_byte()
+      copy[cd + 8] = (copy[cd + 8].to_int() | 1).to_byte()
+    } else if change == 3 {
+      ranges_set_u32(copy, end + 12, 50U)
+      expected = []
+    } else {
+      ranges_set_u32(copy, end + 16, 0xffffffffU)
+      expected = []
+    }
+    ranges_check_both(copy, expected)
+  }
+  ranges_check_both(book.slice(0, cd), [(5).to_byte(), (5).to_byte()])
+}
+
+test "stream_truncation_short_reads_and_reader_writer_error_are_terminal" {
+  let jpg = make_test_bytes(e2e_minimal_jpg)
+  let source = ranges_unwrap(encode_bytes(jpg, EncodeConfig::default()))
+  let jpeg = ranges_unwrap(Pcf2File::decode(source)).segments[0]
+  let plain = Bytes::new(140000)
+  let wire = ranges_unwrap(Pcf2File::from_segments([Pcf2Segment::lit(plain), jpeg]).encode())
+  let expected = bytes_concat(plain, jpg)
+  for read_size in [1, 7, 65535] {
+    debug_assert(bytes_eq(ranges_unwrap(ranges_stream_decode(wire, read_size)), expected), "short read mismatch")
+  }
+  let mut cut = 0
+  while cut < source.length() {
+    match ranges_stream_decode(source.slice(0, cut), 7) {
+      Err(_) => ()
+      Ok(_) => panic("truncated frame accepted"),
+    }
+    cut += 1
+  }
+  let mut reads = 0
+  let over = fn(want : Int) -> Result[Bytes, Error] {
+    reads += 1
+    Ok(Bytes::new(want + 1))
+  }
+  match stream_read_exact(over, 19) {
+    Err(Error::Other(_)) => ()
+    _ => panic("oversized read accepted"),
+  }
+  debug_assert(reads == 1, "read again after oversized callback")
+  let err = fn(_ : Int) -> Result[Bytes, Error] {
+    reads += 1
+    Err(Error::InvalidHeader("stop"))
+  }
+  match stream_read_exact(err, 134217728) {
+    Err(Error::InvalidHeader("stop")) => ()
+    _ => panic("read failure lost"),
+  }
+  debug_assert(reads == 2, "read again after error")
+  match stream_read_exact(err, 2147483647) {
+    Err(Error::LengthOverflow) => ()
+    _ => panic("unallocatable length accepted"),
+  }
+  debug_assert(reads == 2, "called reader on unallocatable length")
+  let mut pos = 0
+  let mut writes = 0
+  let result = decode_reader_to_sink(
+    fn(n : Int) -> Result[Bytes, Error] {
+      let got = wire.slice(pos, pos + n)
+      pos += n
+      Ok(got)
+    },
+    fn(_ : Bytes) -> Result[Unit, Error] {
+      writes += 1
+      Err(Error::Other("sink stopped"))
+    },
+    DecodeConfig::default(),
+  )
+  match result {
+    Err(Error::Other("sink stopped")) => ()
+    _ => panic("sink failure lost"),
+  }
+  debug_assert(writes == 1 && pos < wire.length(), "continued after sink failure")
+}
+
+test "pdf_keyword_window_crossings_metadata_budget_and_unclosed_reads" {
+  let zipped = flate::zlib_compress_default("Some PDF text for a stream.".to_bytes())
+  let head = "1 0 obj\n<< /Length \{zipped.length()} /Filter /FlateDecode >>\nstream\n".to_bytes()
+  let object = bytes_concat(bytes_concat(head, zipped), "\nendstream\nendobj\n".to_bytes())
+  for kw in [
+    ImmBytes::from_string("stream"),
+    ImmBytes::from_string("endstream"),
+    ImmBytes::from_string("endobj"),
+    ImmBytes::from_string(">>"),
+  ] {
+    let at = match bytes_find_from(object, kw, 0) {
+      Some(found) => found
+      None => panic("fixture missing keyword"),
+    }
+    let padding = Bytes::new(65536 - at - kw.length() / 2)
+    let signature = "%PDF-1.4\n%".to_bytes()
+    signature.blit_to(padding, 0, 0, signature.length())
+    padding[padding.length() - 1] = (10).to_byte()
+    let input = bytes_concat(padding, object)
+    debug_assert(
+      bytes_eq(ranges_unwrap(encode_bytes(input, EncodeConfig::default())), ranges_stream_encode(input)),
+      "buffered and stream segmentation differs",
+    )
+    ranges_check_both(input, [(10).to_byte()])
+  }
+
+  for delimiter in [40, 60] {
+    let data = Bytes::new(5 * 65536)
+    let prefix = "%PDF-1.4\n1 0 obj\n".to_bytes()
+    prefix.blit_to(data, 0, 0, prefix.length())
+    let mut i = prefix.length()
+    while i < data.length() {
+      data[i] = delimiter.to_byte()
+      i += 1
+    }
+    if delimiter == 60 { data[prefix.length() + 1] = (97).to_byte() }
+    let mut reads = 0
+    let source = PdfInput::from_reader(data.length(), fn(at : Int64, n : Int) -> Result[Bytes, Error] {
+      reads += 1
+      read_from_bytes(data, at, n)
+    })
+    debug_assert(pdf_scan_source(source).length() == 0, "unexpected truncated ranges")
+    debug_assert(reads <= 10, "unterminated PDF repeatedly scanned the input")
+  }
+
+  let crowded : Array[Byte] = []
+  append_bytes(crowded, "%PDF-1.4\n".to_bytes())
+  append_bytes(crowded, object)
+  let mut i = 2
+  while i <= 17000 {
+    append_bytes(crowded, "\{i} 0 obj 7 endobj\n".to_bytes())
+    i += 1
+  }
+  ranges_check_both(bytes_from_array(crowded), [])
+}
+
+test "ebook_umd_length_palm_table_and_decreasing_record_offsets_roundtrip" {
+  let umd : Array[Byte] = []
+  write_u32_le(0xde9a9b89U, umd)
+  umd.push((36).to_byte())
+  write_u32_le(0U, umd)
+  write_u32_le(0xffffffffU, umd)
+  append_bytes(umd, make_test_bytes(e2e_minimal_jpg))
+  ranges_check_both(bytes_from_array(umd), [])
+  let palm = Bytes::new(102)
+  "BOOKMOBI".to_bytes().blit_to(palm, 0, 60, 8)
+  palm[77] = (4).to_byte()
+  ranges_check_both(palm, [])
+  palm[77] = (2).to_byte()
+  palm[81] = (102).to_byte()
+  palm[89] = (101).to_byte()
+  ranges_check_both(bytes_concat(palm, make_test_bytes(e2e_minimal_jpg)), [])
+}
+
+test "fast_check_skips_raw_deflate_base64_and_known_compressed_formats" {
+  let raw = flate::deflate_compress_default("Headerless deflate payload".to_bytes())
+  let base64 = "Content-Transfer-Encoding: base64\r\n\r\nQmFzZTY0IGNyb3Nz\r\nLWxhbmd1YWdlIGlu\r\ndGVyb3AgcGF5bG9h\r\nZCBmb3IgUENGMiB2\r\nZXJpZmljYXRpb24u\r\n".to_bytes()
+  for fast_check in [false, true] {
+    let config = EncodeConfig::{ ..EncodeConfig::default(), fast_check }
+    ranges_check_both_with_config(raw, if fast_check { [] } else { [(1).to_byte()] }, config)
+    ranges_check_both_with_config(base64, if fast_check { [] } else { [(7).to_byte()] }, config)
+    for magic in ["ITSF", "AT&TFORM"] {
+      let data = Bytes::new(140000)
+      magic.to_bytes().blit_to(data, 0, 0, magic.length())
+      let streamed = ranges_stream_encode_with_config(data, config)
+      for frame in ranges_unwrap(Pcf2File::decode(streamed)).segments {
+        debug_assert(frame.kind == (0).to_byte() && frame.orig_len <= 65536UL, "bounded literal frame")
+      }
+      for wire in [streamed, ranges_unwrap(encode_bytes(data, config))] {
+        for frame in ranges_unwrap(Pcf2File::decode(wire)).segments {
+          debug_assert(frame.kind == (0).to_byte(), "known compressed data must stay literal")
+        }
+        debug_assert(bytes_eq(ranges_unwrap(decode_bytes(wire, DecodeConfig::default())), data), "lossless literal")
+      }
+    }
+  }
+}
+
+test "jpeg_switch_applies_to_standalone_zip_palm_and_umd_but_not_pdf_dct" {
+  let jpg = make_test_bytes(e2e_minimal_jpg)
+  let book = ranges_zip(1)
+  let palm = Bytes::new(86)
+  "BOOKMOBI".to_bytes().blit_to(palm, 0, 60, 8)
+  palm[77] = (1).to_byte()
+  palm[81] = (86).to_byte()
+  let umd : Array[Byte] = []
+  write_u32_le(0xde9a9b89U, umd)
+  umd.push((36).to_byte())
+  write_u32_le(0U, umd)
+  write_u32_le((jpg.length() + 9).to_uint(), umd)
+  append_bytes(umd, jpg)
+  let pdf : Array[Byte] = []
+  append_bytes(pdf, "%PDF-1.4\n1 0 obj\n<< /Length \{jpg.length()} /Filter /DCTDecode >>\nstream\n".to_bytes())
+  append_bytes(pdf, jpg)
+  append_bytes(pdf, "\nendstream\nendobj\n%%EOF\n".to_bytes())
+  for fast_check in [false, true] {
+    for enable_jpeg in [false, true] {
+      let config = EncodeConfig::{ ..EncodeConfig::default(), fast_check, enable_jpeg }
+      for input in [jpg, book, bytes_concat(palm, jpg), bytes_from_array(umd)] {
+        ranges_check_both_with_config(input, if enable_jpeg { [(5).to_byte()] } else { [] }, config)
+      }
+      ranges_check_both_with_config(bytes_from_array(pdf), [(10).to_byte()], config)
+    }
+  }
+}
+
+test "palm_titles_with_other_magics_keep_bounded_jpeg_transforms" {
+  let jpg = make_test_bytes(e2e_minimal_jpg)
+  for title in ["ITSF Archive", "CWS Chapter", "UnityFS"] {
+    let prefix = Bytes::new(70000)
+    title.to_bytes().blit_to(prefix, 0, 0, title.length())
+    "BOOKMOBI".to_bytes().blit_to(prefix, 0, 60, 8)
+    prefix[77] = (2).to_byte()
+    prefix[81] = (94).to_byte()
+    make_test_bytes([0, 1, 0x11, 0x70]).blit_to(prefix, 0, 86, 4)
+    let book = bytes_concat(prefix, jpg)
+    for fast_check in [false, true] {
+      for enable_jpeg in [true, false] {
+        let config = EncodeConfig::{ ..EncodeConfig::default(), fast_check, enable_jpeg }
+        let kinds : Array[Byte] = if enable_jpeg { [(5).to_byte()] } else { [] }
+        ranges_check_wire(book, ranges_stream_encode_with_limit(book, config, 512), kinds)
+        ranges_check_wire(book, ranges_unwrap(encode_bytes(book, config)), kinds)
+      }
+    }
+  }
+}
+
+test "default_mode_keeps_base64_and_raw_deflate_with_other_magics" {
+  let base64 = ("ITSF" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + "\r\n").to_bytes()
+  let raw = Bytes::new(5 + 0x9900)
+  make_test_bytes([0x01, 0, 0x99, 0xFF, 0x66, 0x74, 0x79, 0x70]).blit_to(raw, 0, 0, 8)
+  for fast_check in [false, true] {
+    let config = EncodeConfig::{ ..EncodeConfig::default(), fast_check }
+    ranges_check_both_with_config(base64, if fast_check { [] } else { [(7).to_byte()] }, config)
+    ranges_check_both_with_config(raw, if fast_check { [] } else { [(1).to_byte()] }, config)
+  }
+}

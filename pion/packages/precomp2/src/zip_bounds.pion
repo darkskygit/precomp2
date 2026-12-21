@@ -1,0 +1,72 @@
+///| Bounds the ZIP library's directory input before it allocates entry metadata.
+
+import "zip"
+
+let zip_max_entries : Int64 = 100000L
+
+let zip_max_directory_bytes : Int64 = 16777216L
+
+enum ZipDirectory {
+  Missing
+  Rejected
+  Present(Int64, Int64)
+}
+
+fn probe_zip_directory(
+  read_at : (Int64, Int) -> Result[Bytes, Error],
+  total : Int64,
+) -> Result[ZipDirectory, Error] {
+  let length = if total < 65557L { total.to_int() } else { 65557 }
+  let base = total - length.to_int64()
+  let tail = read_source_exact(read_at, base, length)?
+  let mut i = length - 22
+  while i >= 0 {
+    if read_u32_le(tail, i) == zip::sig_eocd &&
+    read_u16_le(tail, i + 20) == length - i - 22 {
+      break
+    }
+    i -= 1
+  }
+  if i < 0 {
+    return Ok(ZipDirectory::Missing)
+  }
+  let end = base + i.to_int64()
+  let count = read_u16_le(tail, i + 10).to_int64()
+  let size = read_u32_le(tail, i + 12).to_int64()
+  let start = read_u32_le(tail, i + 16).to_int64()
+  let loc = if end >= 20L { read_source_exact(read_at, end - 20L, 20)? } else { Bytes::new(0) }
+  let zip64 = loc.length() == 20 && read_u32_le(loc, 0) == zip::sig_zip64_locator
+  let (start, size, count, end) = if zip64 {
+    if read_u32_le(loc, 4) != 0U || read_u32_le(loc, 16) != 1U {
+      return Ok(ZipDirectory::Rejected)
+    }
+    let offset = read_u64_le(loc, 8)
+    if end < 76L || offset > (end - 76L).to_uint64() {
+      return Ok(ZipDirectory::Rejected)
+    }
+    let off = offset.to_int64()
+    let record = read_source_exact(read_at, off, 56)?
+    if read_u32_le(record, 0) != zip::sig_zip64_eocd ||
+    read_u64_le(record, 4) != (end - 32L - off).to_uint64() ||
+    read_u32_le(record, 16) != 0U || read_u32_le(record, 20) != 0U ||
+    read_u64_le(record, 24) != read_u64_le(record, 32) ||
+    (count != 65535L && count.to_uint64() != read_u64_le(record, 32)) ||
+    (size != 4294967295L && size.to_uint64() != read_u64_le(record, 40)) ||
+    (start != 4294967295L && start.to_uint64() != read_u64_le(record, 48)) {
+      return Ok(ZipDirectory::Rejected)
+    }
+    (read_u64_le(record, 48).to_int64(), read_u64_le(record, 40).to_int64(), read_u64_le(record, 32).to_int64(), off)
+  } else {
+    if count == 65535L || size == 4294967295L || start == 4294967295L ||
+    read_u16_le(tail, i + 4) != 0 || read_u16_le(tail, i + 6) != 0 || read_u16_le(tail, i + 8).to_int64() != count {
+      return Ok(ZipDirectory::Rejected)
+    }
+    (start, size, count, end)
+  }
+  if start < 0L || size < 0L || count < 0L ||
+  count > zip_max_entries || size > zip_max_directory_bytes ||
+  count > size / 46L || size > end || start != end - size {
+    return Ok(ZipDirectory::Rejected)
+  }
+  Ok(ZipDirectory::Present(start, count))
+}

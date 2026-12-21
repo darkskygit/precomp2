@@ -547,18 +547,7 @@ test "e2e_jpeg_minimal_truncated_and_mjpg_without_dht" {
 }
 
 test "e2e_png_webp_lossless_rgb_rgba_alpha0_iccp_cicp_and_minimal" {
-  let webp_cfg = EncodeConfig::{
-    max_depth: 4,
-    max_expand_ratio: 16.0,
-    max_total_output: 4294967296UL,
-    enable_png_webp: true,
-    max_webp_pixels: 16777216UL,
-    enable_pdf_predictor: false,
-    enable_pdf_dct: true,
-    enable_pdf_ascii: true,
-    enable_pdf_images: true,
-    max_pdf_filters: 16,
-  }
+  let webp_cfg = EncodeConfig::{ ..EncodeConfig::default(), enable_png_webp: true }
 
   // 1. Truecolor RGB 8x8
   let rgb = Bytes::new(8 * 8 * 3)
@@ -760,18 +749,7 @@ test "e2e_pdf_dct_flate_ascii_predictor_and_legacy_pdf_flate" {
   e2e_append(pdf_flate_buf, hex_bytes)
   e2e_append(pdf_flate_buf, "\nendstream\nendobj\n%%EOF\n".to_bytes())
   let pdf_flate = arr_to_bytes(pdf_flate_buf)
-  let pdf_cfg = EncodeConfig::{
-    max_depth: 4,
-    max_expand_ratio: 16.0,
-    max_total_output: 4294967296UL,
-    enable_png_webp: false,
-    max_webp_pixels: 16777216UL,
-    enable_pdf_predictor: true,
-    enable_pdf_dct: true,
-    enable_pdf_ascii: true,
-    enable_pdf_images: true,
-    max_pdf_filters: 16,
-  }
+  let pdf_cfg = EncodeConfig::{ ..EncodeConfig::default(), enable_pdf_predictor: true }
   let (enc_flate, flate_stats) = match encode_bytes_with_stats(pdf_flate, pdf_cfg) {
     Ok(v) => v
     Err(e) => {

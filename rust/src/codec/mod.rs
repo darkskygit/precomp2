@@ -16,6 +16,8 @@ mod budget;
 mod bzip2;
 mod containers;
 mod deflate;
+mod ebooks;
+mod header;
 pub mod lz4;
 mod media;
 mod payload;
@@ -24,9 +26,13 @@ mod png;
 mod preflate;
 mod scanline;
 mod stream;
+mod stream_encode;
 mod unityfs;
 mod varint;
+mod zip_bounds;
 
+#[cfg(test)]
+mod stream_regressions;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +49,7 @@ use containers::{encode_swf, encode_zip};
 #[cfg(test)]
 use crc32fast::Hasher;
 use deflate::{adler32, decode_deflate_segment, decode_gzip_segment, decode_zlib_segment, encode_deflate, encode_gzip, encode_zlib};
+pub use header::{FormatHint, HeaderProbe, probe_header};
 #[cfg(test)]
 use media::jpeg_has_dht;
 use media::{decode_jpg_segment, encode_jpg};
@@ -56,6 +63,7 @@ use png::{decode_png_segment, decode_webp_bitmap, encode_png, encode_webp_lossle
 use preflate::preflate_analyze;
 use preflate::{PreflateAnalysis, parse_preflate_data, preflate_analyze_limited, preflate_reencode};
 use stream::{decode_segment_checked, read_varint_async};
+pub use stream_encode::{DEFAULT_SEGMENT_WORK_BYTES, encode_reader, encode_reader_with_limit};
 pub use unityfs::{Lz4Region, UnityFsReport, analyze as analyze_unityfs};
 use unityfs::{decode_unityfs_segment, encode_unityfs};
 use varint::{read_varint_slice, write_varint_vec};
@@ -65,6 +73,10 @@ pub struct EncodeConfig {
   pub max_depth: u32,
   pub max_expand_ratio: f64,
   pub max_total_output: u64,
+  /// Require a supported header for top-level preprocessing.
+  pub fast_check: bool,
+  /// Reencode JPEG images with Lepton. PDF DCT uses `enable_pdf_dct`.
+  pub enable_jpeg: bool,
   pub enable_png_webp: bool,
   /// Maximum pixel count (`width * height`) eligible for lossless WebP
   /// reencoding in PNG and PDF images. Set to `0` to disable WebP reencoding
@@ -89,6 +101,8 @@ impl Default for EncodeConfig {
       max_depth: 4,
       max_expand_ratio: 16.0,
       max_total_output: 1 << 32,
+      fast_check: false,
+      enable_jpeg: true,
       enable_png_webp: false,
       max_webp_pixels: 16_777_216,
       enable_pdf_predictor: false,
@@ -157,6 +171,12 @@ pub fn decode_reader<R: Read, W: Write>(reader: R, writer: W, config: &DecodeCon
   }
   let mut budget = DecodeBudget::default();
   stream::decode_stream_to_writer(reader, writer, config, 0, &mut budget)
+}
+
+/// Decodes one independently framed segment after a caller has located it.
+pub fn decode_one_segment(segment: &Pcf2Segment, config: &DecodeConfig) -> Result<Vec<u8>> {
+  segment.validate()?;
+  Ok(decode_segment_checked(segment, config, 0, &mut DecodeBudget::default())?.into_owned())
 }
 
 /// Extracts image bytes for a fast preview without reconstructing PNG IDAT.
@@ -323,6 +343,24 @@ pub async fn decode_async<R: AsyncRead + Unpin>(mut reader: R, config: &DecodeCo
 }
 
 fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Vec<Pcf2Segment>> {
+  let before = budget.total_output;
+  let segments = encode_candidates(input, config, depth, budget)?;
+  if segments.iter().all(budget::fits_decoder_frame) {
+    return Ok(segments);
+  }
+  budget.total_output = before;
+  Ok(
+    input
+      .chunks(stream_encode::LITERAL_CHUNK)
+      .map(|chunk| Pcf2Segment::lit(chunk.to_vec()))
+      .collect(),
+  )
+}
+
+fn encode_candidates(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Vec<Pcf2Segment>> {
+  if !probe_header(input).should_encode(config, depth) {
+    return Ok(vec![Pcf2Segment::lit(input.to_vec())]);
+  }
   if let Some(segments) = encode_unityfs(input, config, budget)? {
     return Ok(segments);
   }
@@ -338,7 +376,9 @@ fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut
   if let Some(segment) = encode_deflate(input, config, depth, budget)? {
     return Ok(vec![segment]);
   }
-  if let Some(segment) = encode_jpg(input)? {
+  if config.enable_jpeg
+    && let Some(segment) = encode_jpg(input)?
+  {
     return Ok(vec![segment]);
   }
   if let Some(segment) = encode_base64(input, config, depth, budget)? {
@@ -348,6 +388,9 @@ fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut
     return Ok(vec![segment]);
   }
   if let Some(segments) = encode_zip(input, config, depth, budget)? {
+    return Ok(segments);
+  }
+  if let Some(segments) = ebooks::encode_ebook(input, config, depth, budget)? {
     return Ok(segments);
   }
   if let Some(segments) = encode_pdf(input, config, depth, budget)? {

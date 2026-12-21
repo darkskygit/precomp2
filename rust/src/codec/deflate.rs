@@ -1,6 +1,7 @@
 use super::{
   DecodeConfig, EncodeConfig,
   budget::{DecodeBudget, EncodeBudget},
+  header::has_zlib_header,
   payload::{choose_payload, decode_payload},
   preflate::{PreflateAnalysis, build_preflate_data, parse_preflate_data, preflate_analyze_limited, preflate_reencode},
   varint::{parse_meta_header, read_len, take_bytes, write_varint_vec},
@@ -11,6 +12,16 @@ use crate::{
 };
 
 pub(super) fn encode_deflate(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Option<Pcf2Segment>> {
+  encode_deflate_checked(input, config, depth, budget, None)
+}
+
+pub(super) fn encode_deflate_checked(
+  input: &[u8],
+  config: &EncodeConfig,
+  depth: u32,
+  budget: &mut EncodeBudget,
+  expected: Option<(u64, u32)>,
+) -> Result<Option<Pcf2Segment>> {
   if input.is_empty() {
     return Ok(None);
   }
@@ -27,6 +38,11 @@ pub(super) fn encode_deflate(input: &[u8], config: &EncodeConfig, depth: u32, bu
   if deflate_len != input.len() as u64 || (plain.len() as u64) > remaining {
     return Ok(None);
   }
+  if let Some((len, crc)) = expected
+    && (plain.len() as u64 != len || crc32fast::hash(&plain) != crc)
+  {
+    return Ok(None);
+  }
   let (payload_kind, payload) = choose_payload(plain, input.len(), config, depth, budget)?;
   let data = build_preflate_data(&corrections, &payload);
   let meta = vec![0u8, payload_kind];
@@ -40,25 +56,10 @@ pub(super) fn encode_deflate(input: &[u8], config: &EncodeConfig, depth: u32, bu
 }
 
 pub(super) fn encode_zlib(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Option<Pcf2Segment>> {
-  if input.len() < 6 {
+  if input.len() < 6 || !has_zlib_header(input) {
     return Ok(None);
   }
-  let cmf = input[0];
-  let flg = input[1];
-  if (cmf & 0x0f) != 8 {
-    return Ok(None);
-  }
-  if (cmf >> 4) > 7 {
-    return Ok(None);
-  }
-  let check = ((cmf as u16) << 8) | (flg as u16);
-  if !check.is_multiple_of(31) {
-    return Ok(None);
-  }
-  if (flg & 0x20) != 0 {
-    return Ok(None);
-  }
-  let header = [cmf, flg];
+  let header = &input[..2];
   let footer = &input[input.len() - 4..];
   let deflate = &input[2..input.len() - 4];
   let remaining = budget.remaining(config);
@@ -83,7 +84,7 @@ pub(super) fn encode_zlib(input: &[u8], config: &EncodeConfig, depth: u32, budge
   let mut meta = Vec::with_capacity(2 + 2 + 4);
   meta.push(0);
   meta.push(payload_kind);
-  meta.extend_from_slice(&header);
+  meta.extend_from_slice(header);
   meta.extend_from_slice(footer);
   Ok(Some(Pcf2Segment {
     kind: SegmentKind::Zlib as u8,
