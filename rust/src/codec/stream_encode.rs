@@ -1,6 +1,8 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use super::{EncodeConfig, budget::EncodeBudget, containers, ebooks, encode_segments, pdf};
+use super::{
+  EncodeConfig, FormatHint, HeaderProbe, budget::EncodeBudget, containers, ebooks, encode_segments, header::PROBE_BYTES, pdf, probe_header,
+};
 use crate::{
   error::{Error, Result},
   pcf2::{Pcf2Header, Pcf2Segment, SegmentKind},
@@ -88,19 +90,25 @@ pub fn encode_reader_with_limit<R: Read + Seek, W: Write>(
     transform_bytes: max_segment_bytes,
     literal_chunk: LITERAL_CHUNK,
   };
-  if total >= 4 {
-    let magic = read_at(&mut reader, 0, 4)?;
-    if magic == containers::ZIP_LOCAL_MAGIC && containers::visit_zip(&mut reader, total, config, 0, &mut budget, limits, &mut emit)? {
-      return Ok(());
-    }
-    if magic == b"%PDF" {
-      return pdf::visit_pdf(&mut reader, total, config, &mut budget, max_segment_bytes, &mut emit);
-    }
-  }
-  if ebooks::visit_ebook(&mut reader, total, config, 0, &mut budget, limits, &mut emit)? {
+  if total == 0 {
     return Ok(());
   }
-  if total == 0 {
+  let prefix = read_at(&mut reader, 0, total.min(PROBE_BYTES as u64) as usize)?;
+  let probe = probe_header(&prefix);
+  if !probe.should_encode(config, 0) {
+    return emit_literal_range(&mut reader, 0, total, LITERAL_CHUNK, &mut emit);
+  }
+  let handled = match probe {
+    HeaderProbe::Supported(FormatHint::Zip) => containers::visit_zip(&mut reader, total, config, 0, &mut budget, limits, &mut emit)?,
+    HeaderProbe::Supported(FormatHint::Pdf) => {
+      return pdf::visit_pdf(&mut reader, total, config, &mut budget, max_segment_bytes, &mut emit);
+    }
+    HeaderProbe::Supported(FormatHint::Umd | FormatHint::PalmDb) => {
+      ebooks::visit_ebook(&mut reader, total, config, 0, &mut budget, limits, &mut emit)?
+    }
+    _ => false,
+  };
+  if handled {
     return Ok(());
   }
   if total > max_segment_bytes as u64 {

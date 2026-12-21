@@ -97,20 +97,24 @@ pub fn encode_to_sink_with_limit(
     Ok(())
   }
   let budget = EncodeBudget::new()
-  if total_size >= 4L {
-    let magic = read_source_exact(read_at, 0L, 4)?
-    if bytes_starts_with(magic, zip_local_magic) &&
-    visit_zip(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)? {
-      return Ok(())
-    }
-    if bytes_starts_with(magic, pdf_magic) {
-      return visit_pdf(total_size, read_at, emit, config, budget, max_segment_bytes)
-    }
-  }
-  if visit_ebook(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)? {
+  if total_size == 0L {
     return Ok(())
   }
-  if total_size == 0L {
+  let prefix_len = if total_size < probe_bytes.to_int64() { total_size.to_int() } else { probe_bytes }
+  let probe = probe_header(read_source_exact(read_at, 0L, prefix_len)?)
+  if !probe.should_encode(config, 0) {
+    return emit_literal_range(read_at, emit, 0L, total_size, stream_chunk_size)
+  }
+  let handled = match probe {
+    Supported(FormatHint::Zip) =>
+    visit_zip(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)?
+    Supported(FormatHint::Pdf) => return visit_pdf(total_size, read_at, emit, config, budget, max_segment_bytes)
+    Supported(FormatHint::Umd) | Supported(FormatHint::PalmDb) => {
+      visit_ebook(total_size, read_at, emit, config, 0, budget, max_segment_bytes, stream_chunk_size)?
+    }
+    _ => false
+  }
+  if handled {
     return Ok(())
   }
   if total_size > max_segment_bytes.to_int64() {

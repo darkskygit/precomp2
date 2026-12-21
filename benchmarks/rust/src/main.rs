@@ -8,8 +8,9 @@ use precomp2::{
 
 fn usage() -> ! {
   eprintln!(
-    "usage:\n  precomp2-bench-rust encode <in> <out> [--png-webp] [--pdf-predictor] [--iters N]\n  precomp2-bench-rust decode <in> <out> \
-     [--recover] [--iters N]\n  precomp2-bench-rust <encode-stream|decode-stream> <in> <out> [--work-bytes N]\n  precomp2-bench-rust \
+    "usage:\n  precomp2-bench-rust encode <in> <out> [--png-webp] [--pdf-predictor] [--fast-check] [--no-jpeg] [--iters N]\n  \
+     precomp2-bench-rust decode <in> <out> [--recover] [--iters N]\n  precomp2-bench-rust <encode-stream|decode-stream> <in> <out> \
+     [--work-bytes N] [--fast-check] [--no-jpeg]\n  precomp2-bench-rust \
      display <in> <out> [--iters N]\n  precomp2-bench-rust lz4hc <v1_10_0_l12|v1_9_1_l12|r131_l16> <in> <out> [--iters N]\n  \
      precomp2-bench-rust webp-decode <in.webp> <out.raw>"
   );
@@ -74,6 +75,8 @@ fn main() {
           "--work-bytes" => max_segment = flags.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()),
           "--png-webp" => config.enable_png_webp = true,
           "--pdf-predictor" => config.enable_pdf_predictor = true,
+          "--fast-check" => config.fast_check = true,
+          "--no-jpeg" => config.enable_jpeg = false,
           _ => usage(),
         }
       }
@@ -94,10 +97,12 @@ fn main() {
       let iters = parse_iters(flags);
       let mut cfg = EncodeConfig::default();
       for f in flags {
-        if f == "--png-webp" {
-          cfg.enable_png_webp = true;
-        } else if f == "--pdf-predictor" {
-          cfg.enable_pdf_predictor = true;
+        match f.as_str() {
+          "--png-webp" => cfg.enable_png_webp = true,
+          "--pdf-predictor" => cfg.enable_pdf_predictor = true,
+          "--fast-check" => cfg.fast_check = true,
+          "--no-jpeg" => cfg.enable_jpeg = false,
+          _ => {}
         }
       }
       let input = fs::read(in_path).unwrap_or_else(|e| {

@@ -17,6 +17,7 @@ mod bzip2;
 mod containers;
 mod deflate;
 mod ebooks;
+mod header;
 pub mod lz4;
 mod media;
 mod payload;
@@ -48,6 +49,7 @@ use containers::{encode_swf, encode_zip};
 #[cfg(test)]
 use crc32fast::Hasher;
 use deflate::{adler32, decode_deflate_segment, decode_gzip_segment, decode_zlib_segment, encode_deflate, encode_gzip, encode_zlib};
+pub use header::{FormatHint, HeaderProbe, probe_header};
 #[cfg(test)]
 use media::jpeg_has_dht;
 use media::{decode_jpg_segment, encode_jpg};
@@ -71,6 +73,10 @@ pub struct EncodeConfig {
   pub max_depth: u32,
   pub max_expand_ratio: f64,
   pub max_total_output: u64,
+  /// Require a supported header for top-level preprocessing.
+  pub fast_check: bool,
+  /// Reencode JPEG images with Lepton. PDF DCT uses `enable_pdf_dct`.
+  pub enable_jpeg: bool,
   pub enable_png_webp: bool,
   /// Maximum pixel count (`width * height`) eligible for lossless WebP
   /// reencoding in PNG and PDF images. Set to `0` to disable WebP reencoding
@@ -95,6 +101,8 @@ impl Default for EncodeConfig {
       max_depth: 4,
       max_expand_ratio: 16.0,
       max_total_output: 1 << 32,
+      fast_check: false,
+      enable_jpeg: true,
       enable_png_webp: false,
       max_webp_pixels: 16_777_216,
       enable_pdf_predictor: false,
@@ -350,6 +358,9 @@ fn encode_segments(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut
 }
 
 fn encode_candidates(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Vec<Pcf2Segment>> {
+  if !probe_header(input).should_encode(config, depth) {
+    return Ok(vec![Pcf2Segment::lit(input.to_vec())]);
+  }
   if let Some(segments) = encode_unityfs(input, config, budget)? {
     return Ok(segments);
   }
@@ -365,7 +376,9 @@ fn encode_candidates(input: &[u8], config: &EncodeConfig, depth: u32, budget: &m
   if let Some(segment) = encode_deflate(input, config, depth, budget)? {
     return Ok(vec![segment]);
   }
-  if let Some(segment) = encode_jpg(input)? {
+  if config.enable_jpeg
+    && let Some(segment) = encode_jpg(input)?
+  {
     return Ok(vec![segment]);
   }
   if let Some(segment) = encode_base64(input, config, depth, budget)? {

@@ -24,7 +24,10 @@ pub(super) fn encode_embedded_image(
   if input.starts_with(b"\x89PNG\r\n\x1a\n") {
     return encode_png(input, config, depth, budget);
   }
-  Ok(encode_jpg(input)?.map(|segment| vec![segment]))
+  if config.enable_jpeg {
+    return Ok(encode_jpg(input)?.map(|segment| vec![segment]));
+  }
+  Ok(None)
 }
 
 pub(super) fn encode_zip(input: &[u8], config: &EncodeConfig, depth: u32, budget: &mut EncodeBudget) -> Result<Option<Vec<Pcf2Segment>>> {

@@ -75,16 +75,7 @@ fn encode_zlib(
   budget : EncodeBudget,
 ) -> Result[Option[Pcf2Segment], Error] {
   let ilen = input.length()
-  if ilen < 6 {
-    return Ok(None)
-  }
-  let cmf = input[0].to_int()
-  let flg = input[1].to_int()
-  if (cmf & 0x0F) != 8 || (cmf >> 4) > 7 {
-    return Ok(None)
-  }
-  let check = (cmf << 8) | flg
-  if check % 31 != 0 || (flg & 0x20) != 0 {
+  if ilen < 6 || !has_zlib_header(input) {
     return Ok(None)
   }
   let deflate = bytes_slice(input, 2, ilen - 4)

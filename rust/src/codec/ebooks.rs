@@ -7,6 +7,7 @@ use super::{
   budget::{EncodeBudget, fits_decoder_frame},
   containers::encode_embedded_image,
   deflate::encode_zlib,
+  header::{UMD_MAGIC, has_palm_db_type, has_zlib_header},
   stream_encode::{SegmentLimits, emit_literal_range, read_at},
 };
 use crate::{error::Result, pcf2::Pcf2Segment};
@@ -41,8 +42,8 @@ pub(super) fn visit_ebook<R: Read + Seek>(
     return Ok(false);
   }
   let header = read_at(source, 0, if total >= 78 { 78 } else { 4 })?;
-  let umd = header.starts_with(&0xDE9A9B89u32.to_le_bytes());
-  if !umd && (header.len() < 78 || !matches!(&header[60..68], b"TEXtREAd" | b"BOOKMOBI" | b"PNRdPPrs" | b"zTXTGPLm")) {
+  let umd = header.starts_with(&UMD_MAGIC);
+  if !umd && (header.len() < 78 || !has_palm_db_type(&header)) {
     return Ok(false);
   }
 
@@ -53,8 +54,8 @@ pub(super) fn visit_ebook<R: Read + Seek>(
       return Ok(());
     }
     let prefix = read_at(source, start, 4)?;
-    let zlib = prefix[0] & 15 == 8 && u16::from_be_bytes([prefix[0], prefix[1]]).is_multiple_of(31);
-    let image = prefix.starts_with(b"\xff\xd8") || prefix == b"\x89PNG";
+    let zlib = has_zlib_header(&prefix);
+    let image = (config.enable_jpeg && prefix.starts_with(b"\xff\xd8")) || prefix == b"\x89PNG";
     if !zlib && !image {
       return Ok(());
     }

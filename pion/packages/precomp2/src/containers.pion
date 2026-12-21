@@ -21,6 +21,9 @@ fn encode_embedded_image(
   if bytes_starts_with(input, png_signature) {
     return encode_png(input, config, depth, budget)
   }
+  if !config.enable_jpeg {
+    return Ok(None)
+  }
   match encode_jpg(input)? {
     Some(segment) => Ok(Some([segment]))
     None => Ok(None)

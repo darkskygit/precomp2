@@ -136,26 +136,23 @@ fn stream_code(
 
 fn stream_main(world : World, cmd : String, args : Array[String]) -> Int {
   let mut max_segment = precomp2::default_segment_work_bytes
-  let mut png_webp = false
-  let mut predictor = false
+  let mut config = precomp2::EncodeConfig::default()
   let mut k = 4
   while k < args.length() {
-    if args[k] == "--png-webp" {
-      png_webp = true
-    } else if args[k] == "--pdf-predictor" {
-      predictor = true
-    } else if args[k] == "--work-bytes" && k + 1 < args.length() {
+    if args[k] == "--work-bytes" && k + 1 < args.length() {
       k += 1
       max_segment = match parse_positive_int(args[k]) {
         Some(n) => n
         None => return usage(world)
       }
     } else {
-      return usage(world)
+      match encode_flag(config, args[k]) {
+        Some(next) => config = next
+        None => return usage(world)
+      }
     }
     k += 1
   }
-  let config = make_encode_config(png_webp, predictor)
   let size = match fs::stat(world, args[2]) {
     Ok(meta) => meta.size
     Err(err) => { io_eprintln(world, err.to_string()); return 1 }

@@ -11,21 +11,33 @@ use crate::Error;
 const JPG: &[u8] = include_bytes!("../../../fixtures/minimal.jpg");
 
 fn stream_encode(data: &[u8]) -> Vec<u8> {
+  stream_encode_with_config(data, &EncodeConfig::default())
+}
+
+fn stream_encode_with_config(data: &[u8], config: &EncodeConfig) -> Vec<u8> {
   let mut encoded = Vec::new();
-  encode_reader(Cursor::new(data), &mut encoded, &EncodeConfig::default()).unwrap();
+  encode_reader(Cursor::new(data), &mut encoded, config).unwrap();
   encoded
 }
 
 fn check_both(data: &[u8], kinds: &[u8]) {
-  for encoded in [encode_bytes(data, &EncodeConfig::default()).unwrap(), stream_encode(data)] {
-    let mut decoded = Vec::new();
-    decode_reader(Cursor::new(&encoded), &mut decoded, &DecodeConfig::default()).unwrap();
-    assert_eq!(decoded, data);
-    assert_eq!(decode_bytes(&encoded, &DecodeConfig::default()).unwrap(), data);
-    let frames = Pcf2File::decode(encoded.as_slice()).unwrap().segments;
-    assert!(frames.iter().all(|s| s.kind != 0 || s.orig_len <= 65_536));
-    assert_eq!(frames.iter().filter(|s| s.kind != 0).map(|s| s.kind).collect::<Vec<_>>(), kinds);
+  check_both_with_config(data, kinds, &EncodeConfig::default());
+}
+
+fn check_both_with_config(data: &[u8], kinds: &[u8], config: &EncodeConfig) {
+  for encoded in [encode_bytes(data, config).unwrap(), stream_encode_with_config(data, config)] {
+    check_wire(data, &encoded, kinds);
   }
+}
+
+fn check_wire(data: &[u8], encoded: &[u8], kinds: &[u8]) {
+  let mut decoded = Vec::new();
+  decode_reader(Cursor::new(encoded), &mut decoded, &DecodeConfig::default()).unwrap();
+  assert_eq!(decoded, data);
+  assert_eq!(decode_bytes(encoded, &DecodeConfig::default()).unwrap(), data);
+  let frames = Pcf2File::decode(encoded).unwrap().segments;
+  assert!(frames.iter().all(|s| s.kind != 0 || s.orig_len <= 65_536));
+  assert_eq!(frames.iter().filter(|s| s.kind != 0).map(|s| s.kind).collect::<Vec<_>>(), kinds);
 }
 
 fn local_record(data: &[u8], method: u16, plain: &[u8], out: &mut Vec<u8>) {
@@ -307,4 +319,118 @@ fn umd_and_palm_malformed_extents_preserve_all_bytes() {
   palm[86..90].copy_from_slice(&101u32.to_be_bytes());
   palm.extend(JPG);
   check_both(&palm, &[]);
+}
+
+#[test]
+fn fast_check_skips_raw_deflate_base64_and_known_compressed_formats() {
+  let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::none());
+  raw.write_all(b"Headerless deflate payload").unwrap();
+  let raw = raw.finish().unwrap();
+  let base64 = b"Content-Transfer-Encoding: base64\r\n\r\nQmFzZTY0IGNyb3Nz\r\nLWxhbmd1YWdlIGlu\r\ndGVyb3AgcGF5bG9h\r\nZCBmb3IgUENGMiB2\r\nZXJpZmljYXRpb24u\r\n";
+
+  for fast_check in [false, true] {
+    let config = EncodeConfig {
+      fast_check,
+      ..EncodeConfig::default()
+    };
+    check_both_with_config(&raw, if fast_check { &[] } else { &[1] }, &config);
+    check_both_with_config(base64, if fast_check { &[] } else { &[7] }, &config);
+    for prefix in [b"ITSF".as_slice(), b"AT&TFORM"] {
+      let mut data = prefix.to_vec();
+      data.resize(140_000, b'!');
+      let mut source = ReadProbe {
+        data: Cursor::new(&data),
+        reads: 0,
+        fail_at: None,
+        size_limit: 65_536,
+      };
+      let mut wire = Vec::new();
+      encode_reader(&mut source, &mut wire, &config).unwrap();
+      let file = Pcf2File::decode(wire.as_slice()).unwrap();
+      assert!(file.segments.iter().all(|segment| segment.kind == 0 && segment.orig_len <= 65_536));
+      assert_eq!(decode_bytes(&wire, &DecodeConfig::default()).unwrap(), data);
+      let encoded = encode_bytes(&data, &config).unwrap();
+      assert!(
+        Pcf2File::decode(encoded.as_slice())
+          .unwrap()
+          .segments
+          .iter()
+          .all(|segment| segment.kind == 0)
+      );
+      assert_eq!(decode_bytes(&encoded, &DecodeConfig::default()).unwrap(), data);
+    }
+  }
+}
+
+#[test]
+fn jpeg_switch_applies_to_standalone_zip_palm_and_umd_but_not_pdf_dct() {
+  let zip = zip_directory_book(1);
+  let mut palm = vec![0; 86];
+  palm[60..68].copy_from_slice(b"BOOKMOBI");
+  palm[76..78].copy_from_slice(&1u16.to_be_bytes());
+  palm[78..82].copy_from_slice(&86u32.to_be_bytes());
+  palm.extend_from_slice(JPG);
+  let mut umd = b"\x89\x9b\x9a\xde$\0\0\0\0".to_vec();
+  umd.extend(((JPG.len() + 9) as u32).to_le_bytes());
+  umd.extend_from_slice(JPG);
+  let pdf = include_bytes!("../../../fixtures/qpdf/jpeg-qstream.pdf");
+
+  for fast_check in [false, true] {
+    for enable_jpeg in [false, true] {
+      let config = EncodeConfig {
+        fast_check,
+        enable_jpeg,
+        ..EncodeConfig::default()
+      };
+      for input in [JPG, &zip, &palm, &umd] {
+        check_both_with_config(input, if enable_jpeg { &[5] } else { &[] }, &config);
+      }
+      check_both_with_config(pdf, &[10], &config);
+    }
+  }
+}
+
+#[test]
+fn palm_titles_with_other_magics_keep_bounded_jpeg_transforms() {
+  let mut book = vec![0; 70_000];
+  book[60..68].copy_from_slice(b"BOOKMOBI");
+  book[77] = 2;
+  book[78..82].copy_from_slice(&94u32.to_be_bytes());
+  book[86..90].copy_from_slice(&70_000u32.to_be_bytes());
+  book.extend_from_slice(JPG);
+  for title in [b"ITSF Archive".as_slice(), b"CWS Chapter", b"UnityFS"] {
+    book[..32].fill(0);
+    book[..title.len()].copy_from_slice(title);
+    for fast_check in [false, true] {
+      for enable_jpeg in [true, false] {
+        let config = EncodeConfig {
+          fast_check,
+          enable_jpeg,
+          ..EncodeConfig::default()
+        };
+        let kinds: &[u8] = if enable_jpeg { &[5] } else { &[] };
+        let mut streamed = Vec::new();
+        encode_reader_with_limit(Cursor::new(&book), &mut streamed, &config, 512).unwrap();
+        check_wire(&book, &streamed, kinds);
+        check_wire(&book, &encode_bytes(&book, &config).unwrap(), kinds);
+      }
+    }
+  }
+}
+
+#[test]
+fn default_mode_keeps_base64_and_raw_deflate_with_other_magics() {
+  let mut base64 = b"ITSF".to_vec();
+  base64.extend([b'A'; 64]);
+  base64.extend(b"\r\n");
+  let mut raw = b"\x01\x00\x99\xffftyp".to_vec();
+  raw.resize(5 + 0x9900, 0);
+  for fast_check in [false, true] {
+    let config = EncodeConfig {
+      fast_check,
+      ..EncodeConfig::default()
+    };
+    check_both_with_config(&base64, if fast_check { &[] } else { &[7] }, &config);
+    check_both_with_config(&raw, if fast_check { &[] } else { &[1] }, &config);
+  }
 }

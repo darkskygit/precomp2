@@ -1,15 +1,5 @@
 ///| Byte-preserving UMD block and Palm Database record preprocessing.
 
-let umd_magic : UInt = 0xDE9A9B89U
-
-fn palm_database_type(header : Bytes) -> Bool {
-  let id = header.slice(60, 68)
-  bytes_eq(id, "TEXtREAd".to_bytes()) ||
-  bytes_eq(id, "BOOKMOBI".to_bytes()) ||
-  bytes_eq(id, "PNRdPPrs".to_bytes()) ||
-  bytes_eq(id, "zTXTGPLm".to_bytes())
-}
-
 fn encode_ebook(
   input : Bytes,
   config : EncodeConfig,
@@ -47,7 +37,7 @@ fn visit_ebook(
   }
   let header = read_source_exact(read_at, 0L, if total >= 78L { 78 } else { 4 })?
   let umd = read_u32_le(header, 0) == umd_magic
-  if !umd && (header.length() < 78 || !palm_database_type(header)) {
+  if !umd && (header.length() < 78 || !has_palm_db_type(header)) {
     return Ok(false)
   }
   let mut cursor = 0L
@@ -57,9 +47,8 @@ fn visit_ebook(
       return Ok(())
     }
     let prefix = read_source_exact(read_at, start, 4)?
-    let zlib = (prefix[0].to_int() & 15) == 8 &&
-    ((prefix[0].to_int() << 8) | prefix[1].to_int()) % 31 == 0
-    let image = (prefix[0] == (0xFF).to_byte() && prefix[1] == (0xD8).to_byte()) ||
+    let zlib = has_zlib_header(prefix)
+    let image = (config.enable_jpeg && prefix[0] == (0xFF).to_byte() && prefix[1] == (0xD8).to_byte()) ||
     read_u32_le(prefix, 0) == 0x474E5089U
     if !zlib && !image {
       return Ok(())
