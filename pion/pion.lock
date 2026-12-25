@@ -18,41 +18,41 @@ subdir = "packages/bzip2"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/flate"
 
 [[package]]
 name = "lepton"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/lepton"
 
 [[package]]
 name = "preflate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/preflate"
 
 [[package]]
 name = "slices"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/slices"
 
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/webp"
 
 [[package]]
 name = "zip"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:250653bf8c062df270b87743c83b1d9d9aa506d2"
-rev = "250653bf8c062df270b87743c83b1d9d9aa506d2"
+ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
+rev = "387738d8eb754a756046967ecaa48b5d2560b943"
 subdir = "packages/zip"

@@ -8,9 +8,9 @@ base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-
 bzip2  = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "bzip2-v0.1.2", subdir = "packages/bzip2" }
 # Share the registry revision with packages that use ../flate.
 # This revision carries flate 0.1.13 and the interoperable codec payloads.
-flate    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/flate" }
-lepton   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/lepton" }
-preflate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/preflate" }
-webp     = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/webp" }
-slices   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/slices" }
-zip      = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "250653bf8c062df270b87743c83b1d9d9aa506d2", subdir = "packages/zip" }
+flate    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/flate" }
+lepton   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/lepton" }
+preflate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/preflate" }
+webp     = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/webp" }
+slices   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/slices" }
+zip      = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/zip" }
