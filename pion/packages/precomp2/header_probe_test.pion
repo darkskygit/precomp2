@@ -1,4 +1,5 @@
-test "probe_classifies_complete_magic_and_accepts_all_truncated_prefixes" {
+test "probe_classifies_complete_and_truncated_headers_and_fast_check_keeps_compressed_bytes_literal" {
+  let config = EncodeConfig::{ ..EncodeConfig::default(), fast_check: true }
   let cases : Array[(Bytes, HeaderProbe)] = [
     (make_test_bytes([0x50, 0x4B, 0x03, 0x04]), Supported(FormatHint::Zip)),
     ("%PDF".to_bytes(), Supported(FormatHint::Pdf)),
@@ -29,6 +30,29 @@ test "probe_classifies_complete_magic_and_accepts_all_truncated_prefixes" {
     ("OggS".to_bytes(), Incompressible(FormatHint::Ogg)),
     ("fLaC".to_bytes(), Incompressible(FormatHint::Flac)),
     (make_test_bytes([0x1A, 0x45, 0xDF, 0xA3]), Incompressible(FormatHint::Matroska)),
+    (make_test_bytes([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x41, 0x56, 0x49, 0x20]), Incompressible(FormatHint::Avi)),
+    (make_test_bytes([0x46, 0x4C, 0x56, 0x01]), Incompressible(FormatHint::Flv)),
+    (
+      make_test_bytes([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]),
+      Incompressible(FormatHint::Asf),
+    ),
+    (make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0x10, 0, 0, 0x01, 0x7F]), Incompressible(FormatHint::Mp3)),
+    (make_test_bytes([0xFF, 0xFB, 0x90, 0x64]), Incompressible(FormatHint::Mp3)),
+    (make_test_bytes([0xFF, 0xF3, 0x10, 0x64]), Incompressible(FormatHint::Mp3)),
+    (make_test_bytes([0xFF, 0xFD, 0x90, 0x64]), Incompressible(FormatHint::Mp3)),
+    (make_test_bytes([0xFF, 0xF1, 0x50, 0x80, 0x01, 0x1F, 0xFC]), Incompressible(FormatHint::Aac)),
+    (make_test_bytes([0xFF, 0xF9, 0x70, 0, 0, 0xE0, 0xFC]), Incompressible(FormatHint::Aac)),
+    (make_test_bytes([0, 0, 0x01, 0xBA, 0x44]), Incompressible(FormatHint::MpegPs)),
+    (make_test_bytes([0, 0, 0x01, 0xBA, 0x21]), Incompressible(FormatHint::MpegPs)),
+    (make_test_bytes([0x2E, 0x52, 0x4D, 0x46, 0, 0]), Incompressible(FormatHint::RealMedia)),
+    (make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0xD8, 0x0E]), Incompressible(FormatHint::Ape)),
+    (make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0x88, 0x13]), Incompressible(FormatHint::Ape)),
+    ("wvpk".to_bytes(), Incompressible(FormatHint::WavPack)),
+    ("#!AMR\n".to_bytes(), Incompressible(FormatHint::Amr)),
+    ("#!AMR-WB\n".to_bytes(), Incompressible(FormatHint::Amr)),
+    ("MPCK".to_bytes(), Incompressible(FormatHint::Musepack)),
+    (make_test_bytes([0x4D, 0x50, 0x2B, 0x17]), Incompressible(FormatHint::Musepack)),
+    ("TTA1".to_bytes(), Incompressible(FormatHint::TrueAudio)),
   ]
   for item in cases {
     let (magic, expected) = item
@@ -40,17 +64,30 @@ test "probe_classifies_complete_magic_and_accepts_all_truncated_prefixes" {
     }
     let input = Bytes::new(256)
     magic.blit_to(input, 0, 0, magic.length())
-    debug_assert(probe_header(input) == expected, "signature with trailing bytes")
+    let probe = probe_header(input)
+    debug_assert(probe == expected, "signature with trailing bytes")
+    match expected {
+      Incompressible(_) => {
+        debug_assert(!probe.should_preprocess(config), "compressed header skips preprocessing")
+        let wire = ranges_unwrap(encode_bytes(input, config))
+        let file = ranges_unwrap(Pcf2File::decode(wire))
+        debug_assert(file.segments.length() == 1, "one literal segment")
+        let segment = file.segments[0]
+        debug_assert(segment.kind == SegmentKind::Lit.to_u8(), "compressed input stays literal")
+        debug_assert(bytes_eq(segment.data, input), "literal preserves input bytes")
+      }
+      _ => ()
+    }
   }
   for tag in ["TEXtREAd", "BOOKMOBI", "PNRdPPrs", "zTXTGPLm"] {
     let header = Bytes::new(128)
     tag.to_bytes().blit_to(header, 0, 60, 8)
     let mut end = 0
-    while end < 68 {
+    while end < probe_bytes {
       debug_assert(probe_header(header.slice(0, end)) == HeaderProbe::Unknown, "truncated Palm type")
       end += 1
     }
-    debug_assert(probe_header(header.slice(0, 68)) == HeaderProbe::Supported(FormatHint::PalmDb), "Palm type offset")
+    debug_assert(probe_header(header.slice(0, probe_bytes)) == HeaderProbe::Supported(FormatHint::PalmDb), "Palm type offset")
     debug_assert(probe_header(header) == HeaderProbe::Supported(FormatHint::PalmDb), "long Palm prefix")
     let shifted = Bytes::new(128)
     tag.to_bytes().blit_to(shifted, 0, 61, 8)
@@ -58,7 +95,7 @@ test "probe_classifies_complete_magic_and_accepts_all_truncated_prefixes" {
   }
 }
 
-test "probe_rejects_other_unity_riff_text_and_invalid_compression_headers" {
+test "probe_rejects_other_unity_pcm_text_and_invalid_compression_and_media_headers" {
   let inputs : Array[Bytes] = [
     "hello world".to_bytes(),
     "hCortex".to_bytes(),
@@ -69,16 +106,50 @@ test "probe_rejects_other_unity_riff_text_and_invalid_compression_headers" {
     "UnityArchive".to_bytes(),
     "UnityFS!".to_bytes(),
     make_test_bytes([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69]),
+    make_test_bytes([70, 79, 82, 77, 0, 0, 0, 0, 65, 73, 70, 70]),
     "ftyp".to_bytes(),
     "BZh0".to_bytes(),
     "BZh:".to_bytes(),
     make_test_bytes([0x78, 0x00]),
     make_test_bytes([0x78, 0x20]),
     make_test_bytes([0x88, 0x1C]),
+    make_test_bytes([0x46, 0x4C, 0x56, 0x02]),
+    "MAC address".to_bytes(),
+    make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0xD7, 0x0E]), // APE version 3799
+    make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0x89, 0x13]), // APE version 5001
+    "ID3 tags".to_bytes(),
+    make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0x80, 0, 0, 0]), // Non-synchsafe ID3 size
+    make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0x01, 0, 0, 0, 0]), // Reserved ID3 flags
+    make_test_bytes([0x49, 0x44, 0x33, 0xFF, 0, 0, 0, 0, 0, 0]), // Invalid ID3 version
+    make_test_bytes([0x49, 0x44, 0x33, 0x04, 0xFF, 0, 0, 0, 0, 0]), // Invalid ID3 revision
+    make_test_bytes([0xFF, 0xEB, 0x90, 0x64]), // Reserved MPEG Audio version
+    make_test_bytes([0xFF, 0xF9, 0x90, 0x64]), // Reserved MPEG Audio layer
+    make_test_bytes([0xFF, 0xFB, 0x9C, 0x64]), // Reserved MPEG Audio sample rate
+    make_test_bytes([0xFF, 0xFB, 0x00, 0x64]), // Free-format MPEG Audio bitrate
+    make_test_bytes([0xFF, 0xFB, 0xF0, 0x64]), // Invalid MPEG Audio bitrate
+    make_test_bytes([0xFF, 0xFE, 0x41, 0x00]), // UTF-16 LE BOM followed by ASCII
+    make_test_bytes([0xFF, 0xFE, 0xE0, 0x7A]), // UTF-16 LE BOM followed by a CJK character
+    make_test_bytes([0xFF, 0xFF, 0x90, 0x64]), // FF FF prefix with Layer I bits
+    make_test_bytes([0xFF, 0xF1, 0x74, 0x80, 0x01, 0x1F, 0xFC]), // Reserved ADTS sample rate 13
+    make_test_bytes([0xFF, 0xF1, 0x7C, 0x80, 0x01, 0x1F, 0xFC]), // Invalid ADTS sample rate 15
+    make_test_bytes([0xFF, 0xF1, 0x50, 0x80, 0, 0xC0, 0xFC]), // ADTS frame length of six bytes
+    make_test_bytes([0, 0, 0x01, 0xBA, 0x40]), // Missing MPEG-2 pack marker
+    make_test_bytes([0, 0, 0x01, 0xBA, 0x20]), // Missing MPEG-1 pack marker
+    make_test_bytes([0x4D, 0x50, 0x2B, 0x18]), // Musepack SV7 requires a low nibble of seven
   ]
   for prefix in inputs {
     debug_assert(probe_header(prefix) == HeaderProbe::Unknown, "unrecognized prefix")
   }
+}
+
+test "probe_keeps_palm_db_and_iso_bmff_priority_over_new_media_headers" {
+  let palm = Bytes::new(probe_bytes)
+  make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]).blit_to(palm, 0, 0, 10)
+  "BOOKMOBI".to_bytes().blit_to(palm, 0, 60, 8)
+  debug_assert(probe_header(palm.slice(0, 60)) == HeaderProbe::Incompressible(FormatHint::Mp3), "ID3 header")
+  debug_assert(probe_header(palm) == HeaderProbe::Supported(FormatHint::PalmDb), "Palm DB wins over ID3 title")
+
+  debug_assert(probe_header("wvpkftyp".to_bytes()) == HeaderProbe::Incompressible(FormatHint::IsoBmff), "ftyp box wins over WavPack")
 }
 
 test "probe_uses_jpeg_flag_and_keeps_png_eligible_without_webp" {

@@ -1,5 +1,5 @@
-// The last probe field is the Palm Database type and creator at offset 60.
-let probe_bytes : Int = 68
+///| Maximum prefix length needed by probe_header, including the Palm Database type and creator.
+pub let probe_bytes : Int = 68
 
 ///| A format identified by its header bytes.
 #derive(Eq)
@@ -29,6 +29,18 @@ pub enum FormatHint {
   Ogg
   Flac
   Matroska
+  Avi
+  Flv
+  Asf
+  Mp3
+  Aac
+  MpegPs
+  RealMedia
+  Ape
+  WavPack
+  Amr
+  Musepack
+  TrueAudio
 }
 
 ///| Header classification for deciding whether to attempt preprocessing.
@@ -72,6 +84,21 @@ let ftyp_magic : ImmBytes = ImmBytes::from_string("ftyp")
 let woff2_magic : ImmBytes = ImmBytes::from_string("wOF2")
 let ogg_magic : ImmBytes = ImmBytes::from_string("OggS")
 let flac_magic : ImmBytes = ImmBytes::from_string("fLaC")
+let avi_magic : ImmBytes = ImmBytes::from_string("AVI ")
+let asf_magic : ImmBytes = bytes_from_array([
+  (0x30).to_byte(), (0x26).to_byte(), (0xB2).to_byte(), (0x75).to_byte(),
+  (0x8E).to_byte(), (0x66).to_byte(), (0xCF).to_byte(), (0x11).to_byte(),
+  (0xA6).to_byte(), (0xD9).to_byte(), (0x00).to_byte(), (0xAA).to_byte(),
+  (0x00).to_byte(), (0x62).to_byte(), (0xCE).to_byte(), (0x6C).to_byte(),
+]).take_imm()
+let id3_magic : ImmBytes = ImmBytes::from_string("ID3")
+let ape_magic : ImmBytes = ImmBytes::from_string("MAC ")
+let wavpack_magic : ImmBytes = ImmBytes::from_string("wvpk")
+let amr_magic : ImmBytes = ImmBytes::from_string("#!AMR\n")
+let amr_wb_magic : ImmBytes = ImmBytes::from_string("#!AMR-WB\n")
+let musepack_sv8_magic : ImmBytes = ImmBytes::from_string("MPCK")
+let musepack_sv7_magic : ImmBytes = ImmBytes::from_string("MP+")
+let true_audio_magic : ImmBytes = ImmBytes::from_string("TTA1")
 let palm_doc_type : ImmBytes = ImmBytes::from_string("TEXtREAd")
 let mobi_type : ImmBytes = ImmBytes::from_string("BOOKMOBI")
 let palm_reader_type : ImmBytes = ImmBytes::from_string("PNRdPPrs")
@@ -91,6 +118,50 @@ fn has_zlib_header(input : Bytes) -> Bool {
   let cmf = input[0].to_int()
   let flg = input[1].to_int()
   (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (flg & 0x20) == 0 && ((cmf << 8) | flg) % 31 == 0
+}
+
+fn has_id3v2_header(prefix : Bytes) -> Bool {
+  if prefix.length() < 10 || !bytes_starts_with(prefix, id3_magic) {
+    return false
+  }
+  let size_bits = prefix[6].to_int() | prefix[7].to_int() | prefix[8].to_int() | prefix[9].to_int()
+  prefix[3].to_int() < 0xFF && prefix[4].to_int() < 0xFF && (prefix[5].to_int() & 0x0F) == 0 && size_bits < 0x80
+}
+
+fn has_mpeg_audio_header(prefix : Bytes) -> Bool {
+  if prefix.length() < 4 || prefix[0].to_int() != 0xFF {
+    return false
+  }
+  let frame = prefix[1].to_int()
+  let audio = prefix[2].to_int()
+  let version = (frame >> 3) & 3
+  let layer = (frame >> 1) & 3
+  let bitrate_index = audio >> 4
+  let sample_rate_index = (audio >> 2) & 3
+  // Layer I sync bytes overlap the UTF-16 LE BOM and FF FF padding.
+  (frame & 0xE0) == 0xE0 && version != 1 && (layer == 1 || layer == 2) && bitrate_index >= 1 && bitrate_index <= 14 && sample_rate_index != 3
+}
+
+fn has_adts_header(prefix : Bytes) -> Bool {
+  if prefix.length() < 7 || prefix[0].to_int() != 0xFF {
+    return false
+  }
+  let frame = prefix[1].to_int()
+  let sample_rate_index = (prefix[2].to_int() >> 2) & 0x0F
+  let frame_len = ((prefix[3].to_int() & 3) << 11) | (prefix[4].to_int() << 3) | (prefix[5].to_int() >> 5)
+  (frame & 0xF6) == 0xF0 && sample_rate_index <= 12 && frame_len >= 7
+}
+
+fn has_mpeg_ps_pack_byte(pack : Int) -> Bool {
+  (pack & 0xC4) == 0x44 || (pack & 0xF1) == 0x21
+}
+
+fn has_ape_header(prefix : Bytes) -> Bool {
+  if prefix.length() < 6 || !bytes_starts_with(prefix, ape_magic) {
+    return false
+  }
+  let version = read_u16_le(prefix, 4)
+  version >= 3800 && version <= 5000
 }
 
 ///| Classifies up to the first 68 bytes without decoding or copying the input.
@@ -146,6 +217,31 @@ pub fn probe_header(prefix : Bytes) -> HeaderProbe {
     Incompressible(FormatHint::Flac)
   } else if word == 0xA3DF451AU {
     Incompressible(FormatHint::Matroska)
+  } else if bytes_starts_with(prefix, riff_magic) && bytes_starts_with_at(prefix, 8, avi_magic) {
+    Incompressible(FormatHint::Avi)
+  } else if word == 0x01564C46U {
+    Incompressible(FormatHint::Flv)
+  } else if bytes_starts_with(prefix, asf_magic) {
+    Incompressible(FormatHint::Asf)
+  } else if has_id3v2_header(prefix) || has_mpeg_audio_header(prefix) {
+    Incompressible(FormatHint::Mp3)
+  } else if has_adts_header(prefix) {
+    Incompressible(FormatHint::Aac)
+  } else if word == 0xBA010000U && len >= 5 && has_mpeg_ps_pack_byte(prefix[4].to_int()) {
+    Incompressible(FormatHint::MpegPs)
+  } else if word == 0x464D522EU && len >= 6 && prefix[4].to_int() == 0 && prefix[5].to_int() == 0 {
+    Incompressible(FormatHint::RealMedia)
+  } else if has_ape_header(prefix) {
+    Incompressible(FormatHint::Ape)
+  } else if bytes_starts_with(prefix, wavpack_magic) {
+    Incompressible(FormatHint::WavPack)
+  } else if bytes_starts_with(prefix, amr_magic) || bytes_starts_with(prefix, amr_wb_magic) {
+    Incompressible(FormatHint::Amr)
+  } else if bytes_starts_with(prefix, musepack_sv8_magic) ||
+  (len >= 4 && bytes_starts_with(prefix, musepack_sv7_magic) && (prefix[3].to_int() & 0x0F) == 7) {
+    Incompressible(FormatHint::Musepack)
+  } else if bytes_starts_with(prefix, true_audio_magic) {
+    Incompressible(FormatHint::TrueAudio)
   } else if has_zlib_header(prefix) && (len < 3 || (prefix[2].to_int() & 6) != 6) {
     // The reserved DEFLATE block type rules out some printable zlib lookalikes.
     Supported(FormatHint::Zlib)

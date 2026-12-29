@@ -1,7 +1,8 @@
 use super::{EncodeConfig, containers::ZIP_LOCAL_MAGIC, unityfs::UNITYFS_MAGIC};
 
-// The last probe field is the Palm Database type and creator at offset 60.
-pub(super) const PROBE_BYTES: usize = 68;
+/// Maximum prefix length needed by [`probe_header`], including the Palm
+/// Database type and creator.
+pub const PROBE_BYTES: usize = 68;
 
 /// A format identified by its header bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +32,18 @@ pub enum FormatHint {
   Ogg,
   Flac,
   Matroska,
+  Avi,
+  Flv,
+  Asf,
+  Mp3,
+  Aac,
+  MpegPs,
+  RealMedia,
+  Ape,
+  WavPack,
+  Amr,
+  Musepack,
+  TrueAudio,
 }
 
 /// Header classification for deciding whether to attempt preprocessing.
@@ -73,6 +86,44 @@ pub(super) const UMD_MAGIC: [u8; 4] = 0xDE9A9B89u32.to_le_bytes();
 pub(super) fn has_zlib_header(input: &[u8]) -> bool {
   let [cmf, flg, ..] = input else { return false };
   cmf & 0x0f == 8 && cmf >> 4 <= 7 && flg & 0x20 == 0 && u16::from_be_bytes([*cmf, *flg]).is_multiple_of(31)
+}
+
+fn has_id3v2_header(prefix: &[u8]) -> bool {
+  let [b'I', b'D', b'3', version, revision, flags, size0, size1, size2, size3, ..] = prefix else {
+    return false;
+  };
+  *version < 0xff && *revision < 0xff && flags & 0x0f == 0 && (size0 | size1 | size2 | size3) < 0x80
+}
+
+fn has_mpeg_audio_header(prefix: &[u8]) -> bool {
+  let [0xff, frame, audio, _, ..] = prefix else { return false };
+  let version = (frame >> 3) & 3;
+  let layer = (frame >> 1) & 3;
+  let bitrate_index = audio >> 4;
+  let sample_rate_index = (audio >> 2) & 3;
+  // Layer I sync bytes overlap the UTF-16 LE BOM and FF FF padding.
+  frame & 0xe0 == 0xe0 && version != 1 && matches!(layer, 1 | 2) && (1..=14).contains(&bitrate_index) && sample_rate_index != 3
+}
+
+fn has_adts_header(prefix: &[u8]) -> bool {
+  let [0xff, frame, audio, len_hi, len_mid, len_lo, _, ..] = prefix else {
+    return false;
+  };
+  let sample_rate_index = (audio >> 2) & 0x0f;
+  let frame_len = (u16::from(len_hi & 3) << 11) | (u16::from(*len_mid) << 3) | u16::from(len_lo >> 5);
+  frame & 0xf6 == 0xf0 && sample_rate_index <= 12 && frame_len >= 7
+}
+
+fn has_mpeg_ps_header(prefix: &[u8]) -> bool {
+  let [0, 0, 1, 0xba, pack, ..] = prefix else { return false };
+  pack & 0xc4 == 0x44 || pack & 0xf1 == 0x21
+}
+
+fn has_ape_header(prefix: &[u8]) -> bool {
+  let [b'M', b'A', b'C', b' ', low, high, ..] = prefix else {
+    return false;
+  };
+  (3800..=5000).contains(&u16::from_le_bytes([*low, *high]))
 }
 
 /// Classifies up to the first 68 bytes without decoding or allocating.
@@ -129,6 +180,30 @@ pub fn probe_header(prefix: &[u8]) -> HeaderProbe {
     Incompressible(Flac)
   } else if prefix.starts_with(b"\x1a\x45\xdf\xa3") {
     Incompressible(Matroska)
+  } else if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"AVI ") {
+    Incompressible(Avi)
+  } else if prefix.starts_with(b"FLV\x01") {
+    Incompressible(Flv)
+  } else if prefix.starts_with(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c") {
+    Incompressible(Asf)
+  } else if has_id3v2_header(prefix) || has_mpeg_audio_header(prefix) {
+    Incompressible(Mp3)
+  } else if has_adts_header(prefix) {
+    Incompressible(Aac)
+  } else if has_mpeg_ps_header(prefix) {
+    Incompressible(MpegPs)
+  } else if prefix.starts_with(b".RMF\0\0") {
+    Incompressible(RealMedia)
+  } else if has_ape_header(prefix) {
+    Incompressible(Ape)
+  } else if prefix.starts_with(b"wvpk") {
+    Incompressible(WavPack)
+  } else if prefix.starts_with(b"#!AMR\n") || prefix.starts_with(b"#!AMR-WB\n") {
+    Incompressible(Amr)
+  } else if prefix.starts_with(b"MPCK") || matches!(prefix, [b'M', b'P', b'+', version, ..] if version & 0x0f == 7) {
+    Incompressible(Musepack)
+  } else if prefix.starts_with(b"TTA1") {
+    Incompressible(TrueAudio)
   } else if has_zlib_header(prefix) && prefix.get(2).is_none_or(|byte| byte & 6 != 6) {
     // The reserved first DEFLATE block type rules out some printable zlib
     // lookalikes that pass the header checksum.

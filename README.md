@@ -109,7 +109,9 @@ Rust `decode_reader` and Pion `decode_reader_to_sink` read sequentially and emit
 
 ### Header probes and encoding options
 
-`probe_header` examines up to 68 bytes and reports `Supported(format)`, `Incompressible(format)`, or `Unknown`. A recognized header indicates a likely format. The encoder still validates the input and preserves literal bytes when a transform cannot be applied. `HeaderProbe::should_preprocess` also checks whether the format's codec is enabled.
+`probe_header` examines up to 68 bytes and reports `Supported(format)`, `Incompressible(format)`, or `Unknown`. Use `precomp2::PROBE_BYTES` in Rust and `precomp2::probe_bytes` in Pion to size the prefix. A recognized header indicates a likely format. The encoder still validates the input and preserves literal bytes when a transform cannot be applied. `HeaderProbe::should_preprocess` also checks whether the format's codec is enabled.
+
+Audio and video header hints classified as `Incompressible` include ISO Base Media, Ogg, FLAC, Matroska, AVI, FLV, ASF, MP3, AAC (ADTS), MPEG Program Stream, RealMedia, Monkey's Audio, WavPack, AMR, Musepack, and True Audio. WAVE and AIFF headers return `Unknown`.
 
 Set `EncodeConfig.fast_check` to require a supported header for top-level preprocessing in both buffered and streaming encoders. With this setting, unknown inputs and formats such as CHM and DjVu go directly to literals. The default is `false`, which keeps the full candidate search for headerless formats such as raw DEFLATE and Base64, even when their first bytes resemble another format.
 

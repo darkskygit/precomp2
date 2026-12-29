@@ -49,7 +49,7 @@ use containers::{encode_swf, encode_zip};
 #[cfg(test)]
 use crc32fast::Hasher;
 use deflate::{adler32, decode_deflate_segment, decode_gzip_segment, decode_zlib_segment, encode_deflate, encode_gzip, encode_zlib};
-pub use header::{FormatHint, HeaderProbe, probe_header};
+pub use header::{FormatHint, HeaderProbe, PROBE_BYTES, probe_header};
 #[cfg(test)]
 use media::jpeg_has_dht;
 use media::{decode_jpg_segment, encode_jpg};
