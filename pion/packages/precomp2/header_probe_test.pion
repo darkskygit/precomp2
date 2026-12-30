@@ -36,6 +36,8 @@ test "probe_classifies_complete_and_truncated_headers_and_fast_check_keeps_compr
       make_test_bytes([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]),
       Incompressible(FormatHint::Asf),
     ),
+    (make_test_bytes([0x49, 0x44, 0x33, 0x02, 0, 0, 0, 0, 0, 0]), Incompressible(FormatHint::Mp3)),
+    (make_test_bytes([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0]), Incompressible(FormatHint::Mp3)),
     (make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0x10, 0, 0, 0x01, 0x7F]), Incompressible(FormatHint::Mp3)),
     (make_test_bytes([0xFF, 0xFB, 0x90, 0x64]), Incompressible(FormatHint::Mp3)),
     (make_test_bytes([0xFF, 0xF3, 0x10, 0x64]), Incompressible(FormatHint::Mp3)),
@@ -51,6 +53,7 @@ test "probe_classifies_complete_and_truncated_headers_and_fast_check_keeps_compr
     ("#!AMR\n".to_bytes(), Incompressible(FormatHint::Amr)),
     ("#!AMR-WB\n".to_bytes(), Incompressible(FormatHint::Amr)),
     ("MPCK".to_bytes(), Incompressible(FormatHint::Musepack)),
+    (make_test_bytes([0x4D, 0x50, 0x2B, 0x07]), Incompressible(FormatHint::Musepack)),
     (make_test_bytes([0x4D, 0x50, 0x2B, 0x17]), Incompressible(FormatHint::Musepack)),
     ("TTA1".to_bytes(), Incompressible(FormatHint::TrueAudio)),
   ]
@@ -118,6 +121,9 @@ test "probe_rejects_other_unity_pcm_text_and_invalid_compression_and_media_heade
     make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0xD7, 0x0E]), // APE version 3799
     make_test_bytes([0x4D, 0x41, 0x43, 0x20, 0x89, 0x13]), // APE version 5001
     "ID3 tags".to_bytes(),
+    "ID3v2 tag layout".to_bytes(),
+    "ID3000,alice,42".to_bytes(),
+    make_test_bytes([0x49, 0x44, 0x33, 0x05, 0, 0, 0, 0, 0, 0]), // Unsupported ID3v2 major version
     make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0x80, 0, 0, 0]), // Non-synchsafe ID3 size
     make_test_bytes([0x49, 0x44, 0x33, 0x04, 0, 0x01, 0, 0, 0, 0]), // Reserved ID3 flags
     make_test_bytes([0x49, 0x44, 0x33, 0xFF, 0, 0, 0, 0, 0, 0]), // Invalid ID3 version
@@ -135,7 +141,9 @@ test "probe_rejects_other_unity_pcm_text_and_invalid_compression_and_media_heade
     make_test_bytes([0xFF, 0xF1, 0x50, 0x80, 0, 0xC0, 0xFC]), // ADTS frame length of six bytes
     make_test_bytes([0, 0, 0x01, 0xBA, 0x40]), // Missing MPEG-2 pack marker
     make_test_bytes([0, 0, 0x01, 0xBA, 0x20]), // Missing MPEG-1 pack marker
-    make_test_bytes([0x4D, 0x50, 0x2B, 0x18]), // Musepack SV7 requires a low nibble of seven
+    make_test_bytes([0x4D, 0x50, 0x2B, 0x18]), // Unsupported Musepack SV7 version
+    "MP+7 Mana Potion".to_bytes(),
+    "MP+Gold".to_bytes(),
   ]
   for prefix in inputs {
     debug_assert(probe_header(prefix) == HeaderProbe::Unknown, "unrecognized prefix")

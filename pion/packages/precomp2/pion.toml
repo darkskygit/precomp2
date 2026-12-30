@@ -4,13 +4,12 @@ name    = "precomp2"
 version = "0.3.2"
 
 [dependencies]
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
-bzip2  = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "bzip2-v0.1.2", subdir = "packages/bzip2" }
-# Share the registry revision with packages that use ../flate.
-# This revision carries flate 0.1.13 and the interoperable codec payloads.
-flate    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/flate" }
-lepton   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/lepton" }
-preflate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/preflate" }
-webp     = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/webp" }
-slices   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/slices" }
-zip      = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "387738d8eb754a756046967ecaa48b5d2560b943", subdir = "packages/zip" }
+# Use one registry revision for direct dependencies and their shared path dependencies.
+base64   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/base64" }
+bzip2    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/bzip2" }
+flate    = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/flate" }
+lepton   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/lepton" }
+preflate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/preflate" }
+webp     = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/webp" }
+slices   = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/slices" }
+zip      = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d", subdir = "packages/zip" }

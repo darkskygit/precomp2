@@ -47,6 +47,8 @@ fn probe_classifies_complete_and_truncated_headers_and_fast_check_keeps_compress
       b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
       Incompressible(Asf),
     ),
+    (b"ID3\x02\0\0\0\0\0\0", Incompressible(Mp3)),
+    (b"ID3\x03\0\0\0\0\0\0", Incompressible(Mp3)),
     (b"ID3\x04\0\x10\0\0\x01\x7f", Incompressible(Mp3)),
     (b"\xff\xfb\x90\x64", Incompressible(Mp3)),
     (b"\xff\xf3\x10\x64", Incompressible(Mp3)),
@@ -62,6 +64,7 @@ fn probe_classifies_complete_and_truncated_headers_and_fast_check_keeps_compress
     (b"#!AMR\n", Incompressible(Amr)),
     (b"#!AMR-WB\n", Incompressible(Amr)),
     (b"MPCK", Incompressible(Musepack)),
+    (b"MP+\x07", Incompressible(Musepack)),
     (b"MP+\x17", Incompressible(Musepack)),
     (b"TTA1", Incompressible(TrueAudio)),
   ];
@@ -119,6 +122,9 @@ fn probe_rejects_other_unity_pcm_text_and_invalid_compression_and_media_headers(
     b"MAC \xd7\x0e", // APE version 3799
     b"MAC \x89\x13", // APE version 5001
     b"ID3 tags",
+    b"ID3v2 tag layout",
+    b"ID3000,alice,42",
+    b"ID3\x05\0\0\0\0\0\0",          // Unsupported ID3v2 major version
     b"ID3\x04\0\0\x80\0\0\0",        // Non-synchsafe ID3 size
     b"ID3\x04\0\x01\0\0\0\0",        // Reserved ID3 flags
     b"ID3\xff\0\0\0\0\0\0",          // Invalid ID3 version
@@ -136,7 +142,9 @@ fn probe_rejects_other_unity_pcm_text_and_invalid_compression_and_media_headers(
     b"\xff\xf1\x50\x80\0\xc0\xfc",   // ADTS frame length of six bytes
     b"\0\0\x01\xba\x40",             // Missing MPEG-2 pack marker
     b"\0\0\x01\xba\x20",             // Missing MPEG-1 pack marker
-    b"MP+\x18",                      // Musepack SV7 requires a low nibble of seven
+    b"MP+\x18",                      // Unsupported Musepack SV7 version
+    b"MP+7 Mana Potion",
+    b"MP+Gold",
   ] {
     assert_eq!(probe_header(prefix), Unknown, "{prefix:?}");
   }

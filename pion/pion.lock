@@ -4,55 +4,55 @@ version = 1
 [[package]]
 name = "base64"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:base64-v0.1.2"
-rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/base64"
 
 [[package]]
 name = "bzip2"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:bzip2-v0.1.2"
-rev = "a64ae05849971a8d50380507c70566bb958b081a"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/bzip2"
 
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/flate"
 
 [[package]]
 name = "lepton"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/lepton"
 
 [[package]]
 name = "preflate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/preflate"
 
 [[package]]
 name = "slices"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/slices"
 
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/webp"
 
 [[package]]
 name = "zip"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:387738d8eb754a756046967ecaa48b5d2560b943"
-rev = "387738d8eb754a756046967ecaa48b5d2560b943"
+ref = "rev:27f211348b8f4d8b09bf49f962165ad200e44d7d"
+rev = "27f211348b8f4d8b09bf49f962165ad200e44d7d"
 subdir = "packages/zip"

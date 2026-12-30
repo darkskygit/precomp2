@@ -92,7 +92,7 @@ fn has_id3v2_header(prefix: &[u8]) -> bool {
   let [b'I', b'D', b'3', version, revision, flags, size0, size1, size2, size3, ..] = prefix else {
     return false;
   };
-  *version < 0xff && *revision < 0xff && flags & 0x0f == 0 && (size0 | size1 | size2 | size3) < 0x80
+  matches!(*version, 2..=4) && *revision < 0xff && flags & 0x0f == 0 && (size0 | size1 | size2 | size3) < 0x80
 }
 
 fn has_mpeg_audio_header(prefix: &[u8]) -> bool {
@@ -200,7 +200,7 @@ pub fn probe_header(prefix: &[u8]) -> HeaderProbe {
     Incompressible(WavPack)
   } else if prefix.starts_with(b"#!AMR\n") || prefix.starts_with(b"#!AMR-WB\n") {
     Incompressible(Amr)
-  } else if prefix.starts_with(b"MPCK") || matches!(prefix, [b'M', b'P', b'+', version, ..] if version & 0x0f == 7) {
+  } else if prefix.starts_with(b"MPCK") || matches!(prefix, [b'M', b'P', b'+', 0x07 | 0x17, ..]) {
     Incompressible(Musepack)
   } else if prefix.starts_with(b"TTA1") {
     Incompressible(TrueAudio)

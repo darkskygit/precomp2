@@ -124,8 +124,9 @@ fn has_id3v2_header(prefix : Bytes) -> Bool {
   if prefix.length() < 10 || !bytes_starts_with(prefix, id3_magic) {
     return false
   }
+  let version = prefix[3].to_int()
   let size_bits = prefix[6].to_int() | prefix[7].to_int() | prefix[8].to_int() | prefix[9].to_int()
-  prefix[3].to_int() < 0xFF && prefix[4].to_int() < 0xFF && (prefix[5].to_int() & 0x0F) == 0 && size_bits < 0x80
+  version >= 2 && version <= 4 && prefix[4].to_int() < 0xFF && (prefix[5].to_int() & 0x0F) == 0 && size_bits < 0x80
 }
 
 fn has_mpeg_audio_header(prefix : Bytes) -> Bool {
@@ -238,7 +239,7 @@ pub fn probe_header(prefix : Bytes) -> HeaderProbe {
   } else if bytes_starts_with(prefix, amr_magic) || bytes_starts_with(prefix, amr_wb_magic) {
     Incompressible(FormatHint::Amr)
   } else if bytes_starts_with(prefix, musepack_sv8_magic) ||
-  (len >= 4 && bytes_starts_with(prefix, musepack_sv7_magic) && (prefix[3].to_int() & 0x0F) == 7) {
+  (len >= 4 && bytes_starts_with(prefix, musepack_sv7_magic) && (prefix[3].to_int() == 0x07 || prefix[3].to_int() == 0x17)) {
     Incompressible(FormatHint::Musepack)
   } else if bytes_starts_with(prefix, true_audio_magic) {
     Incompressible(FormatHint::TrueAudio)
